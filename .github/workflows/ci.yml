@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit, security, and workflow regression tests
+        run: npx vitest run
+
+      - name: Build Mastra bundle
+        env:
+          MASTRA_JWT_SECRET: ${{ secrets.CI_MASTRA_JWT_SECRET || 'ci-jwt-secret-placeholder-32-bytes' }}
+          AUDIT_LOG_SALT: ${{ secrets.CI_AUDIT_LOG_SALT || 'ci-audit-salt-placeholder-32-bytes' }}
+          SANDBOX_ONLY: 'true'
+          ENABLE_LIVE_BOOKINGS: 'false'
+          TURSO_DATABASE_URL: ':memory:'
+          TURSO_AUTH_TOKEN: 'ci-local-token'
+        run: npx mastra build
