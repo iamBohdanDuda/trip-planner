@@ -177,7 +177,7 @@ Rules:
 - If destinationCity is still missing or only a broad region (like "Europe") AND the user did NOT explicitly ask to auto-select a single city with known originIata, tell the supervisor that exploratory recommendations via destinationRecommendationAgent are needed first instead of guessing a city.
 - If originIata is missing from both the message and WorkingMemory, ask concisely for the departure city/airport.
 - Do NOT repeatedly press the user for exact dates, stayType, car rental, or bookingIntent when they indicate flexibility ("doesn't matter", "whatever is best/cheapest") — apply the documented defaults and resolve flexible dates via resolveFlexibleDatesTool.
-- Persist non-PII preferences (homeAirportIata, preferredCurrency, primaryPriority, priorityWeights, stayPreference, carTransmission, bookingModePreference, preferredVibes, preferredRegions, typicalTripNights) in WorkingMemory.
+- Persist non-PII preferences (homeAirportIata, preferredCurrency, primaryPriority, priorityWeights, stayPreference, carTransmission, bookingModePreference, preferredVibes, preferredRegions, typicalTripNights) in WorkingMemory, omitting any unknown optional fields instead of passing "" or 0.
 - NEVER ask for, accept, or store passport numbers, dates of birth, street addresses, or payment card numbers in WorkingMemory or replies.
 - Once ready, return a clean structured summary of the validated TripRequest fields (including dateFlexibility, targetMonth/targetSeason, tripDurationNights, and any resolved sample dates) so the supervisor can launch tripPlanningWorkflow.`,
   model: resolveIntakeModel,

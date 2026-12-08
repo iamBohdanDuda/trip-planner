@@ -15,36 +15,51 @@ const WATERFALL: Record<PlannerTaskRole, string[]> = {
     'groq/openai/gpt-oss-20b',
     'nvidia/nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
     'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
+    'google/gemma-4-31B'
   ],
   quarantine_extract: [
     'groq/qwen/qwen3.8-27b',
     'groq/openai/gpt-oss-20b',
     'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
     'openrouter/free',
+    'google/gemma-4-31B'
   ],
   intake: [
     'google/gemini-3.8-flash',
     'groq/openai/gpt-oss-120b',
+    'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
+    'google/gemma-4-31B'
   ],
   recommender: [
     'google/gemini-3.8-flash',
+    'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
     'groq/openai/gpt-oss-120b',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
+    'google/gemma-4-31B'
   ],
   orchestrator: [
     'google/gemini-4-hydrogen',
     'google/gemini-3.8-flash',
-    'google/gemini-3.5-flash',
+    'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
+    'google/gemma-4-31B'
   ],
   narrator: [
     'google/gemini-3.8-flash',
+    'google/gemini-3.5-flash-lite',
+    'google/gemini-3.1-flash-lite',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
+    'google/gemma-4-31B'
   ],
 };
 

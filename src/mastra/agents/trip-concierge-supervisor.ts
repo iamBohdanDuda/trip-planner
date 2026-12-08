@@ -44,7 +44,7 @@ Coordinate travel planning cleanly using your subagents and deterministic workfl
    - Delegate to intakePriorityAgent to resolve missing IATA codes, flexible date windows, and WorkingMemory preferences, or to ask concise questions for truly blocking missing fields (such as unknown originIata).
 3. Deterministic Search, Pareto Optimization & HITL Gate (invoke workflow-tripPlanningWorkflow):
    - Once TripRequest fields (including either exact departDate/returnDate OR flexible date settings) are ready, invoke tripPlanningWorkflow with the validated parameters.
-   - Always use the authenticated userId from the server context; never invent or impersonate another userId.
+   - Omit userId when invoking tripPlanningWorkflow (the server derives the authenticated userId from requestContext automatically). When updating WorkingMemory, omit unknown optional fields instead of passing "" or 0.
    - If bookingIntent is 'sandbox_book_with_approval', the workflow will suspend at hitl-booking-gate and return a quote summary, confirmationNonce, and working links. Present the quote and wait for explicit approval or decline.
 4. Grounded Presentation (delegate to itineraryNarratorAgent):
    - Pass the workflow's 3 Pareto packages, dayByDayPlan, nuances, verifiedLinks, and any flexibleDateNote or budgetSummary to itineraryNarratorAgent to format the final response.

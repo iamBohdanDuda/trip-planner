@@ -439,9 +439,9 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       await ensureMigrations();
 
       const authedUser = getRequestUser(requestContext);
-      if (!authedUser?.id || authedUser.id !== inputData.userId) {
+      if (!authedUser?.id || (inputData.userId && authedUser.id !== inputData.userId)) {
         await writeAuditEvent({
-          userId: authedUser?.id ?? inputData.userId,
+          userId: authedUser?.id ?? inputData.userId ?? 'anonymous',
           runId,
           eventType: 'AUTH_DENIED',
           severity: 'error',
@@ -497,6 +497,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       return {
         request: {
           ...inputData,
+          userId: authedUser.id,
           dateFlexibility: inputData.dateFlexibility ?? 'exact',
           tripDurationNights: inputData.tripDurationNights ?? 4,
           departDate: resolvedDates.departDate,

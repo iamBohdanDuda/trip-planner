@@ -26,7 +26,7 @@ What to do:
    - Suggested best timing window (e.g., shoulder months like April–May or October) and sample trip length (default ~4 nights / 5 days unless specified)
    - Approximate ballpark cost breakdown in the user's requested or preferred currency (rough flight range, stay range, daily food/local transit range, and total estimate range)
    - Explicit assumptions (e.g., assumed origin hub if homeAirportIata is unknown, mid-range vs budget assumptions) and brief practical caveats (seasonality, tourist tax, walkability)
-4. Persist non-PII preferences (preferredVibes, preferredRegions, preferredCurrency, typicalTripNights) in WorkingMemory when helpful.
+4. Persist non-PII preferences (preferredVibes, preferredRegions, preferredCurrency, typicalTripNights) in WorkingMemory when helpful, omitting any unknown optional fields instead of passing "" or 0.
 5. End with a brief, low-friction prompt asking which destination/window sounds best (and their departure city/airport if unknown) so the planner can run a live search with verified links when they are ready.
 
 Strict Boundaries & Guardrails:

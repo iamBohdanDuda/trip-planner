@@ -46,6 +46,22 @@ describe('Phase 1 schemas', () => {
     expect(profile.bookingModePreference).toBe('links_only');
   });
 
+  it('normalizes empty homeAirportIata and zero typicalTripNights in profile', () => {
+    const profile = UserTravelProfileSchema.parse({
+      homeAirportIata: '',
+      typicalTripNights: 0,
+    });
+
+    expect(profile.homeAirportIata).toBeUndefined();
+    expect(profile.typicalTripNights).toBeUndefined();
+  });
+
+  it('accepts trip request without userId', () => {
+    const { userId: _omitted, ...withoutUserId } = validTrip;
+    const request = TripRequestSchema.parse(withoutUserId);
+    expect(request.userId).toBeUndefined();
+  });
+
   it('accepts a valid trip request and applies defaults', () => {
     const request = TripRequestSchema.parse(validTrip);
 

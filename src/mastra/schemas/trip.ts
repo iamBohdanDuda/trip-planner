@@ -13,7 +13,10 @@ export const DateFlexibilitySchema = z.enum(['exact', 'month', 'season', 'anytim
 export const TravelSeasonSchema = z.enum(['spring', 'summer', 'autumn', 'winter']);
 
 export const UserTravelProfileSchema = z.object({
-  homeAirportIata: z.string().length(3).optional(),
+  homeAirportIata: z.preprocess(
+    (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+    z.string().length(3).optional(),
+  ),
   preferredCurrency: z.string().length(3).default('USD'),
   locale: z.string().default('en-US'),
   primaryPriority: PriorityDimensionSchema.default('total_budget'),
@@ -36,7 +39,10 @@ export const UserTravelProfileSchema = z.object({
   bookingModePreference: z.enum(['links_only', 'sandbox_book_with_approval']).default('links_only'),
   preferredVibes: z.array(z.string().max(40)).max(8).optional(),
   preferredRegions: z.array(z.string().max(40)).max(6).optional(),
-  typicalTripNights: z.number().int().min(1).max(30).optional(),
+  typicalTripNights: z.preprocess(
+    (val) => (val === 0 || val === null || val === '' ? undefined : val),
+    z.number().int().min(1).max(30).optional(),
+  ),
 });
 
 export const VerifiedLinkSchema = z.object({
@@ -63,7 +69,11 @@ const isoDate = z
   }, 'Invalid calendar date');
 
 const TripRequestBaseSchema = z.object({
-  userId: z.string().min(1),
+  userId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Omit this field; the server derives userId from authenticated requestContext.'),
   originIata: z.string().length(3),
   destinationCity: z.string().min(2),
   destinationIata: z.string().length(3).optional(),
@@ -124,6 +134,7 @@ export const TripRequestSchema = TripRequestBaseSchema.superRefine((value, ctx) 
 });
 
 export const ResolvedTripRequestSchema = TripRequestBaseSchema.extend({
+  userId: z.string().min(1),
   departDate: isoDate,
   returnDate: isoDate,
   dateFlexibility: DateFlexibilitySchema.default('exact'),
