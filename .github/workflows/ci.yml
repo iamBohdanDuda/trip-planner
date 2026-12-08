@@ -41,3 +41,9 @@ jobs:
           TURSO_DATABASE_URL: ':memory:'
           TURSO_AUTH_TOKEN: 'ci-local-token'
         run: npx mastra build
+
+      - name: Deploy to production
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          MASTRA_PLATFORM_ACCESS_TOKEN: ${{ secrets.MASTRA_PLATFORM_ACCESS_TOKEN }}
+        run: npx mastra deploy --skip-build --skip-preflight -y

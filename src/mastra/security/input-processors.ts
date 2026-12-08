@@ -76,7 +76,7 @@ export class DeterministicPiiScrubber implements Processor<'deterministic-pii-sc
 export const tripInputProcessors = [
   new UnicodeNormalizer({ stripControlChars: true }),
   new PromptInjectionDetector({
-    model: 'groq/meta-llama/llama-prompt-guard-2-22m',
+    model: 'groq/openai/gpt-oss-20b',
     threshold: 0.78,
     strategy: 'block',
     detectionTypes: ['injection', 'jailbreak', 'system-override'],
