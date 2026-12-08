@@ -325,7 +325,7 @@ describe('Phase 2 audit logger', () => {
 describe('Phase 2 free model router', () => {
   it('waterfalls past cooled-down providers', () => {
     expect(selectFreeModelId('intake', new Set())).toBe('google/gemini-3.8-flash');
-    expect(selectFreeModelId('intake', new Set(['google']), false)).toBe('groq/gpt-oss-120b');
+    expect(selectFreeModelId('intake', new Set(['google']), false)).toBe('groq/openai/gpt-oss-120b');
     expect(selectFreeModelId('intake', new Set(['google', 'groq']), false)).toBe('openrouter/free');
     expect(selectFreeModelId('intake', new Set(['google', 'groq']), true)).toBe(
       'nvidia/meta/llama-3.3-70b-instruct',

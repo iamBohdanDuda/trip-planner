@@ -10,19 +10,19 @@ export type PlannerTaskRole =
 
 const WATERFALL: Record<PlannerTaskRole, string[]> = {
   security_guard: [
-    'groq/llama-prompt-guard-2-22m',
+    'groq/meta-llama/llama-prompt-guard-2-22m',
     'nvidia/nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
     'google/gemini-3.5-flash-lite',
   ],
   quarantine_extract: [
-    'groq/qwen-3.8-27b',
-    'groq/gpt-oss-20b',
+    'groq/qwen/qwen3.8-27b',
+    'groq/openai/gpt-oss-20b',
     'google/gemini-3.5-flash-lite',
     'openrouter/free',
   ],
   intake: [
     'google/gemini-3.8-flash',
-    'groq/gpt-oss-120b',
+    'groq/openai/gpt-oss-120b',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
   ],

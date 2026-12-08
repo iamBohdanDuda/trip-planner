@@ -1,14 +1,14 @@
-# Mastra v1 Trip Planner (Free-Tier & Turso Durable Architecture)
+# Mastra v1 Trip Planner (Turso Durable Architecture)
 
-A security-hardened, low-cost **Mastra v1** AI Trip Planner built for **Mastra Cloud Free Tier** and **Turso (LibSQL)**. It elicits explicit traveler priorities, fans out read-only travel/geo/weather/FX searches in parallel, isolates untrusted web content inside a zero-tool quarantine extractor, computes **3 Pareto-optimal packages** (*Priority Champion*, *Balanced Value*, *Low-Friction Comfort*), and supports both verified deep-link handoff and Human-in-the-Loop (`suspend()` / `resume()` / `bail()`) sandbox reservations via **Duffel Test Mode** and **LiteAPI Sandbox**.
+A security-hardened **Mastra v1** AI Trip Planner built for **Mastra Cloud** and **Turso (LibSQL)**. It elicits explicit traveler priorities, fans out read-only travel/geo/weather/FX searches in parallel, isolates untrusted web content inside a zero-tool quarantine extractor, computes **3 Pareto-optimal packages** (*Priority Champion*, *Balanced Value*, *Low-Friction Comfort*), and supports both verified deep-link handoff and Human-in-the-Loop (`suspend()` / `resume()` / `bail()`) sandbox reservations via **Duffel Test Mode** and **LiteAPI Sandbox**.
 
 ---
 
 ## Architecture Highlights
 
 - **Mastra v1 Primitives**: Root instance in [`src/mastra/index.ts`](src/mastra/index.ts) registers `tripConciergeSupervisor` (Supervisor `agents` map + `tripPlanningWorkflow` with background task support), `intakePriorityAgent`, `quarantineExtractorAgent` (`tools: {}`), `itineraryNarratorAgent`, `trip-planning-workflow`, and 3 `createScorer` evaluators (`linkGroundingScorer`, `budgetMathScorer`, `priorityAlignmentScorer`).
-- **Single Shared Turso Pool**: One `LibSQLStore` (`trip-planner-storage`) and one `LibSQLVector` (`trip-planner-vectors`) share `TURSO_DATABASE_URL`, staying well within Mastra Cloud Free Tier's **5-connection** limit.
-- **4-Layer `$0/month` Security**:
+- **Single Shared Turso Pool**: One `LibSQLStore` (`trip-planner-storage`) and one `LibSQLVector` (`trip-planner-vectors`) share `TURSO_DATABASE_URL`, staying well within Mastra Cloud's **5-connection** limit.
+- **4-Layer Security**:
   1. `MastraJwtAuth` (`HS256`) + owner/nonce checks + Turso token-bucket rate limits (`12 req/min`, `15 uncached searches/day`).
   2. `UnicodeNormalizer` → Groq `PromptInjectionDetector` → `ModerationProcessor` → `DeterministicPiiScrubber` + zero-tool `quarantineExtractorAgent` for `<untrusted_web_data>`.
   3. SSRF guard (`assertSafeOutboundUrl`), `SANDBOX_ONLY=true` & `ENABLE_LIVE_BOOKINGS=false` locks, and 3-tier `LinkVerifier`.
@@ -16,15 +16,15 @@ A security-hardened, low-cost **Mastra v1** AI Trip Planner built for **Mastra C
 
 ---
 
-## Prerequisites & Zero-Credit-Card Setup
+## Prerequisites & Account Setup
 
 - **Node.js**: `>= 22.13.0`
-- **Accounts (no credit card required)**:
-  1. **Mastra Cloud** (Free Tier) & **Turso** (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`)
+- **Accounts & API Keys**:
+  1. **Mastra Cloud** & **Turso** (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`)
   2. **Google AI Studio** (`GOOGLE_GENERATIVE_AI_API_KEY` — Gemini + `google/gemini-embedding-001`)
   3. **Groq Console** (`GROQ_API_KEY`)
   4. Optional fallback LLMs: `NVIDIA_API_KEY` (`ALLOW_NVIDIA_EVAL=true`), `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`
-  5. Free Travel/Geo APIs: `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `GEOAPIFY_API_KEY`, optional `JINA_API_KEY`
+  5. Travel & Geo APIs: `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `GEOAPIFY_API_KEY`, optional `JINA_API_KEY`
   6. Sandbox booking adapters: `DUFFEL_ACCESS_TOKEN` (`duffel_test_...`) and `LITEAPI_API_KEY` (`sand_...`)
 
 See [`.env.example`](.env.example) and [`docs/07-verification-and-env-checklist.md`](docs/07-verification-and-env-checklist.md) for the full provisioning checklist.
@@ -36,7 +36,7 @@ See [`.env.example`](.env.example) and [`docs/07-verification-and-env-checklist.
 ```bash
 npm install
 cp .env.example .env
-# Populate secrets & free-tier keys in .env (keep SANDBOX_ONLY="true" and ENABLE_LIVE_BOOKINGS="false")
+# Populate secrets & API keys in .env (keep SANDBOX_ONLY="true" and ENABLE_LIVE_BOOKINGS="false")
 
 npm run typecheck
 npx vitest run
@@ -53,7 +53,7 @@ Custom tables (`trip_search_cache`, `provider_quota_state`, `rate_limit_buckets`
 
 ---
 
-## Mastra Cloud Free Tier Deployment
+## Mastra Cloud Deployment
 
 ### 1. Provision Remote Turso Database
 
@@ -83,7 +83,7 @@ Set these variables in your Mastra Cloud project environment settings (never com
 | `GROQ_API_KEY` | Groq API key |
 | `DUFFEL_ACCESS_TOKEN` | Test mode token (`duffel_test_...`) |
 | `LITEAPI_API_KEY` | Sandbox key (`sand_...`) |
-| Optional free keys | `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `GEOAPIFY_API_KEY`, `JINA_API_KEY`, `OPENROUTER_API_KEY`, `CEREBRAS_API_KEY`, `NVIDIA_API_KEY`, `ALLOW_NVIDIA_EVAL` |
+| Optional provider keys | `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `GEOAPIFY_API_KEY`, `JINA_API_KEY`, `OPENROUTER_API_KEY`, `CEREBRAS_API_KEY`, `NVIDIA_API_KEY`, `ALLOW_NVIDIA_EVAL` |
 
 ### 3. Deploy
 
@@ -187,4 +187,4 @@ curl -sS -X POST "$MASTRA_BASE_URL/api/workflows/trip-planning-workflow/resume-a
 
 ### Audit & Observability Post-Check
 
-Verify `security_audit_logs` in Turso records `HITL_SUSPENDED`, `HITL_APPROVED`, and `HITL_BAILED` using only salted `user_hash` (zero raw PII or secrets), and confirm Mastra Cloud observability volume stays comfortably under the `100k/mo` free ceiling.
+Verify `security_audit_logs` in Turso records `HITL_SUSPENDED`, `HITL_APPROVED`, and `HITL_BAILED` using only salted `user_hash` (zero raw PII or secrets), and inspect Mastra Cloud observability traces for clean completion.

@@ -335,7 +335,7 @@ describe('Phase 6 Security & Reliability Regression Matrix', () => {
     const cooledDown = await getCooledDownProviders();
     expect(cooledDown.has('google')).toBe(true);
 
-    expect(selectFreeModelId('intake', cooledDown, false)).toBe('groq/gpt-oss-120b');
+    expect(selectFreeModelId('intake', cooledDown, false)).toBe('groq/openai/gpt-oss-120b');
     expect(selectFreeModelId('orchestrator', cooledDown, false)).toBe('openrouter/free');
     expect(selectFreeModelId('narrator', cooledDown, true)).toBe(
       'nvidia/meta/llama-3.3-70b-instruct',
