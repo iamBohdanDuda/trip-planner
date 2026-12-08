@@ -1,7 +1,7 @@
-import { Agent } from '@mastra/core/agent';
+import { Agent, type ModelWithRetries } from '@mastra/core/agent';
 import type { RequestContext } from '@mastra/core/request-context';
 import { getRequestUser } from '@mastra/core/utils';
-import { getCooledDownProviders, selectFreeModelId } from '../llm/free-model-router';
+import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
 import { tripMemory } from '../memory/trip-memory';
 import { tripInputProcessors } from '../security/input-processors';
 import { LinkGroundingOutputProcessor } from '../security/output-processors';
@@ -16,10 +16,10 @@ const resolveOrchestratorModel = async ({
   requestContext,
 }: {
   requestContext?: RequestContext;
-}): Promise<string> => {
+}): Promise<ModelWithRetries[]> => {
   const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
   const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelId('orchestrator', cooledDown);
+  return selectFreeModelChain('orchestrator', cooledDown);
 };
 
 /**

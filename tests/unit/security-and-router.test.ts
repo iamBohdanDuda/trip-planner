@@ -41,6 +41,7 @@ let consumeDailySearchBudget: typeof import('../../src/mastra/security/rate-limi
 let assertSafeOutboundUrl: typeof import('../../src/mastra/security/ssrf-guard')['assertSafeOutboundUrl'];
 let writeAuditEvent: typeof import('../../src/mastra/security/audit-logger')['writeAuditEvent'];
 let selectFreeModelId: typeof import('../../src/mastra/llm/free-model-router')['selectFreeModelId'];
+let selectFreeModelChain: typeof import('../../src/mastra/llm/free-model-router')['selectFreeModelChain'];
 let markProviderCooldown: typeof import('../../src/mastra/llm/free-model-router')['markProviderCooldown'];
 let getCooledDownProviders: typeof import('../../src/mastra/llm/free-model-router')['getCooledDownProviders'];
 
@@ -80,7 +81,7 @@ beforeAll(async () => {
   ));
   ({ assertSafeOutboundUrl } = await import('../../src/mastra/security/ssrf-guard'));
   ({ writeAuditEvent } = await import('../../src/mastra/security/audit-logger'));
-  ({ selectFreeModelId, markProviderCooldown, getCooledDownProviders } = await import(
+  ({ selectFreeModelId, selectFreeModelChain, markProviderCooldown, getCooledDownProviders } = await import(
     '../../src/mastra/llm/free-model-router'
   ));
 });
@@ -336,6 +337,17 @@ describe('Phase 2 free model router', () => {
     expect(
       selectFreeModelId('narrator', new Set(['google', 'nvidia', 'openrouter']), true),
     ).toBe('google/gemini-3.5-flash-lite');
+  });
+
+  it('builds an ordered fallback chain ending in the fallback model', () => {
+    expect(selectFreeModelChain('intake', new Set(['google']), false).map((entry) => entry.model)).toEqual([
+      'groq/openai/gpt-oss-120b',
+      'openrouter/free',
+      'google/gemini-3.5-flash-lite',
+    ]);
+    expect(selectFreeModelChain('narrator', new Set(['google', 'nvidia', 'openrouter']), true)).toEqual([
+      { model: 'google/gemini-3.5-flash-lite', maxRetries: 1 },
+    ]);
   });
 
   it('persists cooldowns without shortening a longer one', async () => {

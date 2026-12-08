@@ -58,7 +58,7 @@ Run `npm run typecheck` and `npx vitest run` after any code change. Also run `np
 6. **Outbound fetch & quota discipline**:
    - Enforce `assertSafeOutboundUrl` and `AbortSignal.timeout(6500)` on external HTTP calls.
    - Check `trip_search_cache` before calling external search APIs.
-   - Route agent models through `selectFreeModelId` and record `429` cooldowns in `provider_quota_state`.
+   - Route agent models through `selectFreeModelChain` and record `429` cooldowns in `provider_quota_state`.
 
 ## Coding & Verification Rules
 

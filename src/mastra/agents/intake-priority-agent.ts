@@ -1,8 +1,8 @@
-import { Agent } from '@mastra/core/agent';
+import { Agent, type ModelWithRetries } from '@mastra/core/agent';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { getCooledDownProviders, selectFreeModelId } from '../llm/free-model-router';
+import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
 import { tripMemory } from '../memory/trip-memory';
 import { tripInputProcessors } from '../security/input-processors';
 import { geocodeCity, geocodeTool } from '../tools/geo-weather-fx';
@@ -113,10 +113,10 @@ const resolveIntakeModel = async ({
   requestContext,
 }: {
   requestContext?: RequestContext;
-}): Promise<string> => {
+}): Promise<ModelWithRetries[]> => {
   const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
   const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelId('intake', cooledDown);
+  return selectFreeModelChain('intake', cooledDown);
 };
 
 /**

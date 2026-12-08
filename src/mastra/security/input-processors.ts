@@ -82,7 +82,7 @@ export const tripInputProcessors = [
     detectionTypes: ['injection', 'jailbreak', 'system-override'],
   }),
   new ModerationProcessor({
-    model: 'groq/openai/gpt-oss-safeguard-20b',
+    model: 'groq/openai/gpt-oss-20b',
     categories: ['hate', 'harassment', 'violence'],
     threshold: 0.75,
     strategy: 'block',

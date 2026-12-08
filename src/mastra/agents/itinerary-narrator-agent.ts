@@ -1,7 +1,7 @@
-import { Agent } from '@mastra/core/agent';
+import { Agent, type ModelWithRetries } from '@mastra/core/agent';
 import type { RequestContext } from '@mastra/core/request-context';
 import { VerifiedUrlRegistry } from '../links/link-verifier';
-import { getCooledDownProviders, selectFreeModelId } from '../llm/free-model-router';
+import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
 import { tripInputProcessors } from '../security/input-processors';
 import { LinkGroundingOutputProcessor } from '../security/output-processors';
 
@@ -19,10 +19,10 @@ const resolveNarratorModel = async ({
   requestContext,
 }: {
   requestContext?: RequestContext;
-}): Promise<string> => {
+}): Promise<ModelWithRetries[]> => {
   const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
   const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelId('narrator', cooledDown);
+  return selectFreeModelChain('narrator', cooledDown);
 };
 
 const NARRATOR_INSTRUCTIONS = `You are the Grounded Itinerary Narrator.
