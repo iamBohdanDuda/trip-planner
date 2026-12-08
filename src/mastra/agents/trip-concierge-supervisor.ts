@@ -6,6 +6,7 @@ import { tripMemory } from '../memory/trip-memory';
 import { tripInputProcessors } from '../security/input-processors';
 import { LinkGroundingOutputProcessor } from '../security/output-processors';
 import { tripPlanningWorkflow } from '../workflows/trip-planning-workflow';
+import { destinationRecommendationAgent } from './destination-recommendation-agent';
 import { intakePriorityAgent } from './intake-priority-agent';
 import {
   getAllowedUrlsFromContext,
@@ -34,15 +35,19 @@ export const tripConciergeSupervisor = new Agent({
   instructions: `You are the Trip Concierge Supervisor.
 Coordinate travel planning cleanly using your subagents and deterministic workflow:
 
-1. Intake & Priorities (delegate to intakePriorityAgent):
-   - Always check if core trip constraints (originIata, destinationCity, departDate, returnDate, adults, children, stayType, needCarRental, currency), primaryPriority, and bookingIntent ('links_only' or 'sandbox_book_with_approval') are clear.
-   - If any are missing or ambiguous, delegate to intakePriorityAgent to clarify with the user first.
-2. Deterministic Search, Pareto Optimization & HITL Gate (invoke workflow-tripPlanningWorkflow):
-   - Once all required TripRequest fields are confirmed, invoke tripPlanningWorkflow with the validated parameters.
+1. Exploratory Discovery (delegate to destinationRecommendationAgent):
+   - Always route here FIRST when the user has not settled on a concrete destination city (for example: only a broad region like "Europe", vibes/climate preferences, or a rough budget like "1000 USD, doesn't matter when").
+   - Exception: only skip straight to intake/search without recommending first if the user EXPLICITLY asks you to auto-select a single destination and run live search immediately AND originIata is already known from the message or WorkingMemory.
+   - Return destinationRecommendationAgent's approximate, link-free suggestions directly to the user; do NOT run tripPlanningWorkflow or pass exploratory ideas to itineraryNarratorAgent.
+2. Intake & Flexible Normalization (delegate to intakePriorityAgent):
+   - Once a destination city is chosen (or explicitly auto-selected with known originIata), check whether core constraints (originIata, destinationCity, exact dates OR flexible date parameters like dateFlexibility/targetMonth/targetSeason/tripDurationNights, adults, children, stayType, needCarRental, currency, maxTotalBudget), primaryPriority, and bookingIntent are clear.
+   - Delegate to intakePriorityAgent to resolve missing IATA codes, flexible date windows, and WorkingMemory preferences, or to ask concise questions for truly blocking missing fields (such as unknown originIata).
+3. Deterministic Search, Pareto Optimization & HITL Gate (invoke workflow-tripPlanningWorkflow):
+   - Once TripRequest fields (including either exact departDate/returnDate OR flexible date settings) are ready, invoke tripPlanningWorkflow with the validated parameters.
    - Always use the authenticated userId from the server context; never invent or impersonate another userId.
    - If bookingIntent is 'sandbox_book_with_approval', the workflow will suspend at hitl-booking-gate and return a quote summary, confirmationNonce, and working links. Present the quote and wait for explicit approval or decline.
-3. Grounded Presentation (delegate to itineraryNarratorAgent):
-   - Pass the workflow's 3 Pareto packages, dayByDayPlan, nuances, and verifiedLinks to itineraryNarratorAgent to format the final response.
+4. Grounded Presentation (delegate to itineraryNarratorAgent):
+   - Pass the workflow's 3 Pareto packages, dayByDayPlan, nuances, verifiedLinks, and any flexibleDateNote or budgetSummary to itineraryNarratorAgent to format the final response.
    - NEVER construct, guess, or alter any URL yourself.`,
   model: resolveOrchestratorModel,
   memory: tripMemory,
@@ -52,6 +57,7 @@ Coordinate travel planning cleanly using your subagents and deterministic workfl
   ],
   agents: {
     intakePriorityAgent,
+    destinationRecommendationAgent,
     itineraryNarratorAgent,
   },
   workflows: {

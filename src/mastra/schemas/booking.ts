@@ -28,7 +28,17 @@ export const ParetoPackageSchema = z.object({
   totalCents: z.number().int().nonnegative(),
   currency: z.string().length(3),
   score: z.number().finite(),
+  withinBudget: z.boolean().optional(),
+  budgetDeltaCents: z.number().int().optional(),
   verifiedLinks: z.array(VerifiedLinkSchema).default([]),
+});
+
+export const BudgetSummarySchema = z.object({
+  maxTotalBudgetCents: z.number().int().positive(),
+  currency: z.string().length(3),
+  lowestPackageTotalCents: z.number().int().nonnegative(),
+  exceedsMaxBudget: z.boolean(),
+  budgetGapCents: z.number().int(),
 });
 
 export const BookingQuoteRecordSchema = z.object({

@@ -605,4 +605,176 @@ describe('Phase 6 Workflow HITL & Scorer Regression Suite', () => {
     expect(evalSummary.scores['budget-math-scorer']).toBe(1);
     expect(evalSummary.scores['priority-alignment-scorer']).toBe(1);
   });
+
+  it('resolves seasonal flexible dates, respects maxTotalBudget, and scores 1.0 across Phase 6 evals', async () => {
+    const flightAdapter: FlightBookingAdapter = {
+      mode: 'sandbox',
+      searchOffers: async () => [
+        {
+          offerId: 'off_budget_ok',
+          airline: 'LOT',
+          flightNumber: 'LO101',
+          totalCents: 30_000,
+          currency: 'USD',
+          stops: 1,
+          durationMinutes: 240,
+          departTime: '2027-04-06T08:00:00Z',
+          arriveTime: '2027-04-06T12:00:00Z',
+          verifiedLinks: [],
+        },
+        {
+          offerId: 'off_expensive',
+          airline: 'TAP',
+          flightNumber: 'TP202',
+          totalCents: 80_000,
+          currency: 'USD',
+          stops: 0,
+          durationMinutes: 180,
+          departTime: '2027-04-06T10:00:00Z',
+          arriveTime: '2027-04-06T13:00:00Z',
+          verifiedLinks: [],
+        },
+      ],
+      repriceOffer: async (offerId) => ({
+        offerId,
+        totalCents: 30_000,
+        currency: 'USD',
+        expiresAt: '2027-04-01T00:00:00Z',
+      }),
+      createOrder: async () => ({
+        orderId: 'ord_unused',
+        bookingReference: 'UNUSED',
+        totalCents: 0,
+        currency: 'USD',
+        isSandbox: true,
+      }),
+    };
+
+    const stayAdapter: StayBookingAdapter = {
+      mode: 'sandbox',
+      searchRates: async () => [
+        {
+          optionId: 'stay_cheap',
+          name: 'Old Town Studio',
+          area: 'Old Town',
+          nightlyCents: 10_000,
+          totalCents: 40_000,
+          currency: 'USD',
+          rating: 8.5,
+          distanceToCenterKm: 0.7,
+          cancellationPolicy: 'Free cancel',
+          source: 'liteapi_sandbox',
+          verifiedLinks: [],
+        },
+        {
+          optionId: 'stay_mid',
+          name: 'Central Boutique',
+          area: 'Center',
+          nightlyCents: 13_000,
+          totalCents: 52_000,
+          currency: 'USD',
+          rating: 9.0,
+          distanceToCenterKm: 0.4,
+          cancellationPolicy: 'Free cancel',
+          source: 'liteapi_sandbox',
+          verifiedLinks: [],
+        },
+        {
+          optionId: 'stay_lux',
+          name: 'Grand Palace',
+          area: 'Center',
+          nightlyCents: 25_000,
+          totalCents: 100_000,
+          currency: 'USD',
+          rating: 9.6,
+          distanceToCenterKm: 0.2,
+          cancellationPolicy: 'Free cancel',
+          source: 'liteapi_sandbox',
+          verifiedLinks: [],
+        },
+      ],
+      prebook: async () => ({
+        prebookId: 'pre_unused',
+        totalCents: 40_000,
+        currency: 'USD',
+        cancellationPolicy: 'Free cancel',
+      }),
+      confirmBooking: async () => ({
+        bookingId: 'book_unused',
+        hotelConfirmationCode: 'UNUSED',
+        isSandbox: true,
+      }),
+    };
+
+    const wf = registerWorkflow(
+      createTripPlanningWorkflow({
+        flightAdapter: () => flightAdapter,
+        stayAdapter: () => stayAdapter,
+        enforceDailyRateLimit: false,
+      }),
+    );
+
+    const run = await wf.createRun();
+    const directRes = await run.start({
+      inputData: {
+        userId: 'user-1',
+        originIata: 'WAW',
+        destinationCity: 'Krakow',
+        dateFlexibility: 'season',
+        targetSeason: 'spring',
+        tripDurationNights: 4,
+        adults: 2,
+        children: 0,
+        currency: 'USD',
+        maxTotalBudget: 1000,
+        primaryPriority: 'total_budget',
+        needCarRental: false,
+        stayType: 'either',
+        bookingIntent: 'links_only',
+      },
+      requestContext: makeAuthContext('user-1'),
+    });
+
+    expect(directRes.status).toBe('success');
+    if (directRes.status !== 'success') throw new Error('Expected success');
+    expect(directRes.result.flexibleDateNote).toContain('spring');
+    expect(directRes.result.budgetSummary?.exceedsMaxBudget).toBe(false);
+    expect(directRes.result.packages[0]?.withinBudget).toBe(true);
+
+    const evalSummary = await runEvals({
+      target: wf,
+      data: [
+        {
+          input: {
+            userId: 'user-1',
+            originIata: 'WAW',
+            destinationCity: 'Krakow',
+            dateFlexibility: 'season',
+            targetSeason: 'spring',
+            tripDurationNights: 4,
+            adults: 2,
+            children: 0,
+            currency: 'USD',
+            maxTotalBudget: 1000,
+            primaryPriority: 'total_budget',
+            needCarRental: false,
+            stayType: 'either',
+            bookingIntent: 'links_only',
+          },
+          requestContext: makeAuthContext('user-1'),
+          groundTruth: {
+            currency: 'USD',
+            primaryPriority: 'total_budget',
+          },
+        },
+      ],
+      scorers: [linkGroundingScorer, budgetMathScorer, priorityAlignmentScorer],
+      gates: [linkGroundingScorer, budgetMathScorer, priorityAlignmentScorer],
+    });
+
+    expect(evalSummary.verdict).toBe('passed');
+    expect(evalSummary.scores['link-grounding-scorer']).toBe(1);
+    expect(evalSummary.scores['budget-math-scorer']).toBe(1);
+    expect(evalSummary.scores['priority-alignment-scorer']).toBe(1);
+  });
 });

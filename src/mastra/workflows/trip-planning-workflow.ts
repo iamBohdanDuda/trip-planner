@@ -29,14 +29,19 @@ import {
   sanitizeQuarantineExtraction,
 } from '../agents/quarantine-extractor-agent';
 import { env } from '../config/env';
+import { resolveFlexibleDateWindow } from '../domain/flexible-dates';
 import { buildDayPlans, type ClusterablePoi, type DayWindow } from '../domain/spatial-clustering';
 import {
   optimizeParetoPackages,
   type ParetoBundleCandidate,
 } from '../domain/pareto-optimizer';
 import { LinkVerifier, type VerifiedLink, VerifiedUrlRegistry } from '../links/link-verifier';
-import { HitlResumeSchema, ParetoPackageSchema } from '../schemas/booking';
-import { TripRequestSchema, VerifiedLinkSchema } from '../schemas/trip';
+import { BudgetSummarySchema, HitlResumeSchema, ParetoPackageSchema } from '../schemas/booking';
+import {
+  ResolvedTripRequestSchema,
+  TripRequestSchema,
+  VerifiedLinkSchema,
+} from '../schemas/trip';
 import { writeAuditEvent } from '../security/audit-logger';
 import { assertQuoteOwnership, requireAuthenticatedUser } from '../security/auth';
 import { consumeDailySearchBudget } from '../security/rate-limiter';
@@ -75,7 +80,7 @@ const ensureMigrations = (): Promise<void> => {
 };
 
 const NormalizedContextSchema = z.object({
-  request: TripRequestSchema,
+  request: ResolvedTripRequestSchema,
   destinationIata: z.string().length(3).nullable(),
   coords: z.object({
     lat: z.number(),
@@ -143,6 +148,8 @@ const ParetoStepOutputSchema = z.object({
   verifiedLinks: z.array(VerifiedLinkSchema),
   dayByDayPlan: z.array(z.any()),
   nuances: z.array(z.string()),
+  flexibleDateNote: z.string().nullable().optional(),
+  budgetSummary: BudgetSummarySchema.optional(),
   bookingIntent: z.enum(['links_only', 'sandbox_book_with_approval']),
   quoteId: z.string(),
   quotedTotalCents: z.number().int().nonnegative(),
@@ -181,6 +188,8 @@ export const TripPlanningWorkflowOutputSchema = z.object({
   verifiedLinks: z.array(VerifiedLinkSchema),
   dayByDayPlan: z.array(z.any()),
   nuances: z.array(z.string()),
+  flexibleDateNote: z.string().nullable().optional(),
+  budgetSummary: BudgetSummarySchema.optional(),
   sandboxReservations: z.array(SandboxReservationSchema).optional(),
 });
 
@@ -221,8 +230,11 @@ const safeNonceEqual = (a: string, b: string): boolean => {
 const fallbackCoordsFor = (city: string) =>
   FALLBACK_CITY_COORDS[city.trim().toLowerCase()] ?? { lat: 0, lon: 0, countryCode: '' };
 
+const formatMoneyCents = (cents: number, currency: string): string =>
+  `${(cents / 100).toFixed(2)} ${currency}`;
+
 const buildCandidateBundles = (params: {
-  request: z.infer<typeof TripRequestSchema>;
+  request: z.infer<typeof ResolvedTripRequestSchema>;
   flights: NormalizedFlightOffer[];
   stays: NormalizedStayOption[];
   cars: NormalizedCarOption[];
@@ -234,16 +246,10 @@ const buildCandidateBundles = (params: {
 } => {
   const { request, flights, stays, cars, attractions, nights } = params;
 
-  const flightPool: Array<NormalizedFlightOffer | null> =
-    flights.length > 0
-      ? [...flights].sort((a, b) => a.totalCents - b.totalCents)
-      : [null];
-  const stayPool: Array<NormalizedStayOption | null> =
-    stays.length > 0
-      ? [...stays].sort((a, b) => a.totalCents - b.totalCents)
-      : [null];
+  const flightPool = [...flights].sort((a, b) => a.totalCents - b.totalCents);
+  const stayPool = [...stays].sort((a, b) => a.totalCents - b.totalCents);
 
-  const cheapFlight = flightPool[0] ?? {
+  const cheapFlight: NormalizedFlightOffer = flightPool[0] ?? {
     offerId: 'est-flight-budget',
     airline: 'Estimated Economy (2 stops)',
     flightNumber: '',
@@ -255,7 +261,7 @@ const buildCandidateBundles = (params: {
     arriveTime: '',
     verifiedLinks: [],
   };
-  const balancedFlight = flightPool[Math.floor(flightPool.length / 2)] ?? {
+  const balancedFlight: NormalizedFlightOffer = flightPool[Math.floor(flightPool.length / 2)] ?? {
     ...cheapFlight,
     offerId: 'est-flight-balanced',
     airline: 'Estimated Economy (1 stop)',
@@ -263,7 +269,7 @@ const buildCandidateBundles = (params: {
     stops: Math.min(1, cheapFlight.stops),
     durationMinutes: Math.max(120, Math.round(cheapFlight.durationMinutes * 0.8)),
   };
-  const comfortFlight =
+  const comfortFlight: NormalizedFlightOffer =
     [...flights].sort((a, b) => a.stops - b.stops || a.durationMinutes - b.durationMinutes)[0] ?? {
       ...cheapFlight,
       offerId: 'est-flight-comfort',
@@ -273,7 +279,7 @@ const buildCandidateBundles = (params: {
       durationMinutes: Math.max(90, Math.round(cheapFlight.durationMinutes * 0.6)),
     };
 
-  const cheapStay = stayPool[0] ?? {
+  const cheapStay: NormalizedStayOption = stayPool[0] ?? {
     optionId: 'est-stay-budget',
     name: `Budget ${request.stayType} in ${request.destinationCity}`,
     area: null,
@@ -286,7 +292,7 @@ const buildCandidateBundles = (params: {
     source: 'estimate',
     verifiedLinks: [],
   };
-  const balancedStay = stayPool[Math.floor(stayPool.length / 2)] ?? {
+  const balancedStay: NormalizedStayOption = stayPool[Math.floor(stayPool.length / 2)] ?? {
     ...cheapStay,
     optionId: 'est-stay-balanced',
     name: `Central ${request.stayType} in ${request.destinationCity}`,
@@ -295,7 +301,7 @@ const buildCandidateBundles = (params: {
     rating: 8.5,
     distanceToCenterKm: 1.8,
   };
-  const comfortStay =
+  const comfortStay: NormalizedStayOption =
     [...stays].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))[0] ?? {
       ...cheapStay,
       optionId: 'est-stay-comfort',
@@ -330,50 +336,80 @@ const buildCandidateBundles = (params: {
   const toRealOfferId = (id: string): string | null =>
     id.startsWith('est-') || id.startsWith('serpapi-') || id.startsWith('geoapify-') ? null : id;
 
-  const candidates: ParetoBundleCandidate[] = [
+  const baseTriples: Array<{
+    id: string;
+    flight: NormalizedFlightOffer;
+    stay: NormalizedStayOption;
+    transitTaxBufferCents: number;
+  }> = [
     {
       id: 'candidate-budget',
       flight: cheapFlight,
       stay: cheapStay,
-      car,
-      attractions: attractionItems,
       transitTaxBufferCents: nights * 400 * request.adults,
     },
     {
       id: 'candidate-balanced',
       flight: balancedFlight,
       stay: balancedStay,
-      car,
-      attractions: attractionItems,
       transitTaxBufferCents: nights * 500 * request.adults,
     },
     {
       id: 'candidate-comfort',
       flight: comfortFlight,
       stay: comfortStay,
-      car,
-      attractions: attractionItems,
       transitTaxBufferCents: nights * 700 * request.adults,
     },
   ];
 
+  // Add cross-tier combinations when real offers exist so budget-capped searches can trade off flight vs stay tiers.
+  const distinctFlights = [cheapFlight, balancedFlight, comfortFlight].filter(
+    (item, idx, arr) => arr.findIndex((other) => other.offerId === item.offerId) === idx,
+  );
+  const distinctStays = [cheapStay, balancedStay, comfortStay].filter(
+    (item, idx, arr) => arr.findIndex((other) => other.optionId === item.optionId) === idx,
+  );
+
+  const seenPairs = new Set<string>(
+    baseTriples.map((entry) => `${entry.flight.offerId}::${entry.stay.optionId}`),
+  );
+  if (flights.length > 0 || stays.length > 0) {
+    for (const f of distinctFlights) {
+      for (const s of distinctStays) {
+        const pairKey = `${f.offerId}::${s.optionId}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        baseTriples.push({
+          id: `candidate-mix-${baseTriples.length}`,
+          flight: f,
+          stay: s,
+          transitTaxBufferCents: nights * 500 * request.adults,
+        });
+      }
+    }
+  }
+
+  const candidates: ParetoBundleCandidate[] = baseTriples.map((entry) => ({
+    id: entry.id,
+    flight: entry.flight,
+    stay: entry.stay,
+    car,
+    attractions: attractionItems,
+    transitTaxBufferCents: entry.transitTaxBufferCents,
+  }));
+
   const metaByCandidateId: Record<
     string,
     { flightOfferId: string | null; stayOptionId: string | null }
-  > = {
-    'candidate-budget': {
-      flightOfferId: toRealOfferId(cheapFlight.offerId),
-      stayOptionId: toRealOfferId(cheapStay.optionId),
-    },
-    'candidate-balanced': {
-      flightOfferId: toRealOfferId(balancedFlight.offerId),
-      stayOptionId: toRealOfferId(balancedStay.optionId),
-    },
-    'candidate-comfort': {
-      flightOfferId: toRealOfferId(comfortFlight.offerId),
-      stayOptionId: toRealOfferId(comfortStay.optionId),
-    },
-  };
+  > = Object.fromEntries(
+    baseTriples.map((entry) => [
+      entry.id,
+      {
+        flightOfferId: toRealOfferId(entry.flight.offerId),
+        stayOptionId: toRealOfferId(entry.stay.optionId),
+      },
+    ]),
+  );
 
   return { candidates, metaByCandidateId };
 };
@@ -416,9 +452,14 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
         );
       }
 
-      if (inputData.returnDate < inputData.departDate) {
-        throw new Error('returnDate must be on or after departDate.');
-      }
+      const resolvedDates = resolveFlexibleDateWindow({
+        departDate: inputData.departDate,
+        returnDate: inputData.returnDate,
+        dateFlexibility: inputData.dateFlexibility,
+        targetMonth: inputData.targetMonth,
+        targetSeason: inputData.targetSeason,
+        tripDurationNights: inputData.tripDurationNights,
+      });
 
       if (deps.enforceDailyRateLimit !== false) {
         const budget = await consumeDailySearchBudget(authedUser.id);
@@ -456,6 +497,12 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       return {
         request: {
           ...inputData,
+          dateFlexibility: inputData.dateFlexibility ?? 'exact',
+          tripDurationNights: inputData.tripDurationNights ?? 4,
+          departDate: resolvedDates.departDate,
+          returnDate: resolvedDates.returnDate,
+          resolvedFromFlexibleDates: resolvedDates.wasResolved,
+          flexibleDateNote: resolvedDates.note,
           originIata,
           ...(destinationIata ? { destinationIata } : {}),
           currency,
@@ -815,14 +862,33 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
         nights,
       });
 
+      const maxTotalBudgetCents =
+        request.maxTotalBudget != null ? Math.round(request.maxTotalBudget * 100) : undefined;
+
       const packages = optimizeParetoPackages({
         currency: request.currency,
         primaryPriority: request.primaryPriority,
         candidates,
+        maxTotalBudgetCents,
         fxRates: weatherFx.fxRates,
       });
 
-      // Match each ranked ParetoPackage back to its underlying candidate/offer metadata by total & links.
+      const budgetSummary =
+        maxTotalBudgetCents !== undefined
+          ? (() => {
+              const lowestPackageTotalCents = Math.min(...packages.map((pkg) => pkg.totalCents));
+              const budgetGapCents = lowestPackageTotalCents - maxTotalBudgetCents;
+              return {
+                maxTotalBudgetCents,
+                currency: request.currency,
+                lowestPackageTotalCents,
+                exceedsMaxBudget: budgetGapCents > 0,
+                budgetGapCents,
+              };
+            })()
+          : undefined;
+
+      // Match each ranked ParetoPackage back to its underlying candidate/offer metadata by itemized amounts & total.
       const offerBindings: Record<string, z.infer<typeof OfferBindingSchema>> = {};
       const candidateCostMap = new Map(
         candidates.map((candidate) => {
@@ -861,12 +927,21 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       );
 
       for (const pkg of packages) {
+        const pkgFlightCents = pkg.itemizedCosts.find((c) => c.label === 'Flight')?.amountCents ?? 0;
+        const pkgStayCents = pkg.itemizedCosts.find((c) => c.label === 'Stay')?.amountCents ?? 0;
+        const entries = [...candidateCostMap.values()];
         const matched =
-          [...candidateCostMap.values()].find((entry) => entry.totalCents === pkg.totalCents) ?? {
+          entries.find(
+            (entry) =>
+              entry.totalCents === pkg.totalCents &&
+              entry.flightCents === pkgFlightCents &&
+              entry.stayCents === pkgStayCents,
+          ) ??
+          entries.find((entry) => entry.totalCents === pkg.totalCents) ?? {
             flightOfferId: null,
             stayOptionId: null,
-            flightCents: pkg.itemizedCosts.find((c) => c.label === 'Flight')?.amountCents ?? 0,
-            stayCents: pkg.itemizedCosts.find((c) => c.label === 'Stay')?.amountCents ?? 0,
+            flightCents: pkgFlightCents,
+            stayCents: pkgStayCents,
             otherCents: 0,
             totalCents: pkg.totalCents,
           };
@@ -895,6 +970,12 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
 
       const dayByDayPlan = buildDayPlans(clusterablePois, dayWindows);
       const nuances = [
+        ...(request.flexibleDateNote ? [request.flexibleDateNote] : []),
+        ...(budgetSummary?.exceedsMaxBudget
+          ? [
+              `Budget alert: lowest available package (${formatMoneyCents(budgetSummary.lowestPackageTotalCents, request.currency)}) exceeds target budget (${formatMoneyCents(budgetSummary.maxTotalBudgetCents, request.currency)}) by ${formatMoneyCents(budgetSummary.budgetGapCents, request.currency)}.`,
+            ]
+          : []),
         ...(attractions.extraction.openingHours
           ? [`Opening hours note: ${attractions.extraction.openingHours}`]
           : []),
@@ -939,6 +1020,8 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
         verifiedLinks,
         dayByDayPlan,
         nuances,
+        ...(request.flexibleDateNote ? { flexibleDateNote: request.flexibleDateNote } : {}),
+        ...(budgetSummary ? { budgetSummary } : {}),
         bookingIntent: request.bookingIntent,
         quoteId,
         quotedTotalCents,
@@ -968,6 +1051,8 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
         verifiedLinks: inputData.verifiedLinks,
         dayByDayPlan: inputData.dayByDayPlan,
         nuances: inputData.nuances,
+        ...(inputData.flexibleDateNote ? { flexibleDateNote: inputData.flexibleDateNote } : {}),
+        ...(inputData.budgetSummary ? { budgetSummary: inputData.budgetSummary } : {}),
       };
     },
   });
@@ -1091,6 +1176,8 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
           verifiedLinks: inputData.verifiedLinks,
           dayByDayPlan: inputData.dayByDayPlan,
           nuances: inputData.nuances,
+          ...(inputData.flexibleDateNote ? { flexibleDateNote: inputData.flexibleDateNote } : {}),
+          ...(inputData.budgetSummary ? { budgetSummary: inputData.budgetSummary } : {}),
         });
       }
 
@@ -1263,6 +1350,8 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
           verifiedLinks: inputData.verifiedLinks,
           dayByDayPlan: inputData.dayByDayPlan,
           nuances: inputData.nuances,
+          ...(inputData.flexibleDateNote ? { flexibleDateNote: inputData.flexibleDateNote } : {}),
+          ...(inputData.budgetSummary ? { budgetSummary: inputData.budgetSummary } : {}),
         };
       } catch (error) {
         if (!orderPlaced) {

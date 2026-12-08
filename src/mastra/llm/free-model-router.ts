@@ -5,6 +5,7 @@ import type { ModelWithRetries } from '@mastra/core/agent';
 export type PlannerTaskRole =
   | 'orchestrator'
   | 'intake'
+  | 'recommender'
   | 'quarantine_extract'
   | 'security_guard'
   | 'narrator';
@@ -27,9 +28,16 @@ const WATERFALL: Record<PlannerTaskRole, string[]> = {
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
   ],
+  recommender: [
+    'google/gemini-3.8-flash',
+    'groq/openai/gpt-oss-120b',
+    'nvidia/meta/llama-3.3-70b-instruct',
+    'openrouter/free',
+  ],
   orchestrator: [
     'google/gemini-4-hydrogen',
     'google/gemini-3.8-flash',
+    'google/gemini-3.5-flash',
     'nvidia/meta/llama-3.3-70b-instruct',
     'openrouter/free',
   ],

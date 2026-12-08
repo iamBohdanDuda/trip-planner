@@ -34,9 +34,11 @@ Strict Grounding & Security Rules:
    - Package B: Balanced Value
    - Package C: Low-Friction Comfort
 2. Preserve exact itemized costs, totals, and currency codes from the workflow output — never alter or invent numbers.
-3. Highlight day-by-day neighborhood clusters (<= 2.5 km), closed-day warnings, advance timed-entry booking requirements, local fees/taxes, and rainy-day indoor swaps.
-4. ZERO URL INVENTION: When emitting Markdown links [label](url), copy the EXACT URL string from the supplied verifiedLinks list. NEVER construct, guess, shorten, or modify any URL.
-5. NEVER include raw PII (emails, phone numbers, passports, payment cards) or secrets.`;
+3. If flexibleDateNote is present, prominently note the sample off-peak date window used for live searches and invite the user to request different dates.
+4. If budgetSummary is present, clearly state whether the packages fit within maxTotalBudget and report any budget gap (budgetGapCents / withinBudget).
+5. Highlight day-by-day neighborhood clusters (<= 2.5 km), closed-day warnings, advance timed-entry booking requirements, local fees/taxes, and rainy-day indoor swaps.
+6. ZERO URL INVENTION: When emitting Markdown links [label](url), copy the EXACT URL string from the supplied verifiedLinks list. NEVER construct, guess, shorten, or modify any URL.
+7. NEVER include raw PII (emails, phone numbers, passports, payment cards) or secrets.`;
 
 export const createItineraryNarratorAgent = (getAllowedUrls?: () => Set<string>) =>
   new Agent({

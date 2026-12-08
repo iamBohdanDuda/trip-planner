@@ -25,6 +25,7 @@ let clusterPois: typeof import('../../src/mastra/domain/spatial-clustering')['cl
 let buildDayPlans: typeof import('../../src/mastra/domain/spatial-clustering')['buildDayPlans'];
 let optimizeParetoPackages: typeof import('../../src/mastra/domain/pareto-optimizer')['optimizeParetoPackages'];
 let DEFAULT_WEIGHT_PRESETS: typeof import('../../src/mastra/domain/pareto-optimizer')['DEFAULT_WEIGHT_PRESETS'];
+let resolveFlexibleDateWindow: typeof import('../../src/mastra/domain/flexible-dates')['resolveFlexibleDateWindow'];
 type Candidate = import('../../src/mastra/domain/pareto-optimizer').ParetoBundleCandidate;
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -155,6 +156,7 @@ beforeAll(async () => {
   ({ optimizeParetoPackages, DEFAULT_WEIGHT_PRESETS } = await import(
     '../../src/mastra/domain/pareto-optimizer'
   ));
+  ({ resolveFlexibleDateWindow } = await import('../../src/mastra/domain/flexible-dates'));
 });
 
 beforeEach(async () => {
@@ -615,5 +617,101 @@ describe('Phase 4 Pareto optimizer', () => {
         candidates: candidates().slice(0, 2),
       }),
     ).toThrow(/at least 3/);
+  });
+
+  it('prefers within-budget candidates and annotates budget compliance metadata', () => {
+    const base = candidates();
+    const budgetPool: Candidate[] = [
+      ...base,
+      {
+        id: 'budget-opt-2',
+        flight: flight({ offerId: 'flight-2', totalCents: 25_000, stops: 1, durationMinutes: 420 }),
+        stay: stay({ optionId: 'stay-2', totalCents: 45_000, rating: 8.2, distanceToCenterKm: 2.5 }),
+        car: null,
+        attractions: [],
+        transitTaxBufferCents: 0,
+      },
+      {
+        id: 'budget-opt-3',
+        flight: flight({ offerId: 'flight-3', totalCents: 28_000, stops: 0, durationMinutes: 300 }),
+        stay: stay({ optionId: 'stay-3', totalCents: 50_000, rating: 8.9, distanceToCenterKm: 1.0 }),
+        car: null,
+        attractions: [],
+        transitTaxBufferCents: 0,
+      },
+    ];
+
+    const packages = optimizeParetoPackages({
+      currency: 'EUR',
+      primaryPriority: 'total_budget',
+      candidates: budgetPool,
+      maxTotalBudgetCents: 95_000,
+    });
+
+    expect(packages.every((pkg) => pkg.withinBudget === true)).toBe(true);
+    expect(packages.every((pkg) => (pkg.budgetDeltaCents ?? 1) <= 0)).toBe(true);
+
+    const overBudget = optimizeParetoPackages({
+      currency: 'EUR',
+      primaryPriority: 'total_budget',
+      candidates: base,
+      maxTotalBudgetCents: 50_000,
+    });
+    expect(overBudget[0]?.withinBudget).toBe(false);
+    expect(overBudget[0]?.budgetDeltaCents).toBe(10_000);
+  });
+});
+
+describe('Deterministic flexible date resolver', () => {
+  const fixedNow = new Date('2026-12-08T12:00:00Z');
+
+  it('resolves anytime, month, and season modes deterministically to off-peak mid-week windows', () => {
+    const anytime = resolveFlexibleDateWindow(
+      { dateFlexibility: 'anytime', tripDurationNights: 4 },
+      fixedNow,
+    );
+    expect(anytime.wasResolved).toBe(true);
+    expect(anytime.departDate).toBe('2027-01-19');
+    expect(anytime.returnDate).toBe('2027-01-23');
+    expect(anytime.note).toContain('4 nights');
+
+    const month = resolveFlexibleDateWindow(
+      { dateFlexibility: 'month', targetMonth: '2027-05', tripDurationNights: 5 },
+      fixedNow,
+    );
+    expect(month.wasResolved).toBe(true);
+    expect(month.departDate.startsWith('2027-05-')).toBe(true);
+    expect(month.returnDate).toBe('2027-05-09');
+
+    const spring = resolveFlexibleDateWindow(
+      { dateFlexibility: 'season', targetSeason: 'spring', tripDurationNights: 4 },
+      fixedNow,
+    );
+    expect(spring.wasResolved).toBe(true);
+    expect(spring.departDate.startsWith('2027-04-')).toBe(true);
+
+    const winter = resolveFlexibleDateWindow(
+      { dateFlexibility: 'season', targetSeason: 'winter', tripDurationNights: 4 },
+      fixedNow,
+    );
+    expect(winter.wasResolved).toBe(true);
+    expect(winter.departDate.startsWith('2027-02-')).toBe(true);
+  });
+
+  it('rejects past target months and preserves exact dates unchanged', () => {
+    expect(() =>
+      resolveFlexibleDateWindow({ dateFlexibility: 'month', targetMonth: '2026-10' }, fixedNow),
+    ).toThrow(/past/);
+
+    const exact = resolveFlexibleDateWindow(
+      { departDate: '2027-05-10', returnDate: '2027-05-14', dateFlexibility: 'exact' },
+      fixedNow,
+    );
+    expect(exact).toEqual({
+      departDate: '2027-05-10',
+      returnDate: '2027-05-14',
+      wasResolved: false,
+      note: null,
+    });
   });
 });

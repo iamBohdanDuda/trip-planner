@@ -70,6 +70,66 @@ describe('Phase 1 schemas', () => {
     expect(TripRequestSchema.safeParse({ ...validTrip, maxTotalBudget: -1 }).success).toBe(false);
   });
 
+  it('supports flexible date modes without exact dates and enforces required flex parameters', () => {
+    const anytime = TripRequestSchema.parse({
+      userId: 'user-1',
+      originIata: 'WAW',
+      destinationCity: 'Krakow',
+      dateFlexibility: 'anytime',
+      maxTotalBudget: 1000,
+      currency: 'USD',
+    });
+    expect(anytime.dateFlexibility).toBe('anytime');
+    expect(anytime.tripDurationNights).toBeUndefined();
+    expect(anytime.primaryPriority).toBe('total_budget');
+
+    const seasonal = TripRequestSchema.parse({
+      userId: 'user-1',
+      originIata: 'WAW',
+      destinationCity: 'Porto',
+      dateFlexibility: 'season',
+      targetSeason: 'autumn',
+      tripDurationNights: 5,
+    });
+    expect(seasonal.targetSeason).toBe('autumn');
+    expect(seasonal.tripDurationNights).toBe(5);
+
+    expect(
+      TripRequestSchema.safeParse({
+        userId: 'user-1',
+        originIata: 'WAW',
+        destinationCity: 'Lisbon',
+        dateFlexibility: 'exact',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      TripRequestSchema.safeParse({
+        userId: 'user-1',
+        originIata: 'WAW',
+        destinationCity: 'Lisbon',
+        dateFlexibility: 'month',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      TripRequestSchema.safeParse({
+        userId: 'user-1',
+        originIata: 'WAW',
+        destinationCity: 'Lisbon',
+        dateFlexibility: 'season',
+      }).success,
+    ).toBe(false);
+
+    const profile = UserTravelProfileSchema.parse({
+      preferredVibes: ['walkable', 'food'],
+      preferredRegions: ['Europe'],
+      typicalTripNights: 4,
+    });
+    expect(profile.preferredVibes).toEqual(['walkable', 'food']);
+    expect(profile.typicalTripNights).toBe(4);
+  });
+
   it('validates verified links, packages, quotes, and HITL resumes', () => {
     expect(
       VerifiedLinkSchema.parse({

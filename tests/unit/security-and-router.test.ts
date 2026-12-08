@@ -251,6 +251,26 @@ describe('Phase 2 link grounding output processor', () => {
     );
   });
 
+  it('strips both Markdown links and bare URLs when allowlist is empty (recommender mode)', async () => {
+    const processor = new LinkGroundingOutputProcessor(() => new Set());
+    const abort = (reason?: string): never => {
+      throw new Error(reason);
+    };
+
+    const [result] = await processor.processOutputResult({
+      messages: [
+        message(
+          'Try Porto! Check https://www.booking.com/city/pt/porto.html. Or [Google Flights](https://www.google.com/travel/flights).',
+        ),
+      ],
+      abort,
+    });
+
+    const scrubbed = textOf(result!);
+    expect(scrubbed).not.toContain('https://');
+    expect(scrubbed).toContain('[unverified link removed]');
+  });
+
   it('aborts on leaked secrets', async () => {
     const processor = new LinkGroundingOutputProcessor(() => new Set());
     const abort = (reason?: string): never => {
@@ -327,6 +347,10 @@ describe('Phase 2 free model router', () => {
   it('waterfalls past cooled-down providers', () => {
     expect(selectFreeModelId('intake', new Set())).toBe('google/gemini-3.8-flash');
     expect(selectFreeModelId('intake', new Set(['google']), false)).toBe('groq/openai/gpt-oss-120b');
+    expect(selectFreeModelId('recommender', new Set())).toBe('google/gemini-3.8-flash');
+    expect(selectFreeModelId('recommender', new Set(['google']), false)).toBe(
+      'groq/openai/gpt-oss-120b',
+    );
     expect(selectFreeModelId('intake', new Set(['google', 'groq']), false)).toBe('openrouter/free');
     expect(selectFreeModelId('intake', new Set(['google', 'groq']), true)).toBe(
       'nvidia/meta/llama-3.3-70b-instruct',

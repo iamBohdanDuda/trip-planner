@@ -61,6 +61,7 @@ export type ParetoOptimizerInput = {
   primaryPriority: PriorityDimension;
   candidates: ParetoBundleCandidate[];
   priorityWeights?: Partial<PriorityWeights>;
+  maxTotalBudgetCents?: number;
   /** 1 unit of source currency expressed in `currency`, e.g. `{ USD: 0.9 }` for EUR output. */
   fxRates?: Record<string, number>;
 };
@@ -130,6 +131,7 @@ const toPackage = (
   label: PackageLabel,
   score: number,
   currency: string,
+  maxTotalBudgetCents?: number,
 ): ParetoPackage => {
   const itemizedCosts = [
     { label: 'Flight', amountCents: computed.flightCents },
@@ -146,6 +148,12 @@ const toPackage = (
     totalCents: computed.totalCents,
     currency,
     score: Number(score.toFixed(4)),
+    ...(maxTotalBudgetCents !== undefined
+      ? {
+          withinBudget: computed.totalCents <= maxTotalBudgetCents,
+          budgetDeltaCents: computed.totalCents - maxTotalBudgetCents,
+        }
+      : {}),
     verifiedLinks: computed.verifiedLinks,
   };
 };
@@ -257,10 +265,24 @@ export const optimizeParetoPackages = (input: ParetoOptimizerInput): ParetoPacka
     }
   });
 
-  const all = computed.map((_, index) => index);
-  const priorityChampion = pick(all, primaryScores, computed);
-  const remaining = all.filter((index) => index !== priorityChampion);
-  const balancedValue = pick(remaining, composites, computed);
+  const allIndices = computed.map((_, index) => index);
+  const withinBudgetIndices =
+    input.maxTotalBudgetCents !== undefined
+      ? allIndices.filter((index) => computed[index]!.totalCents <= input.maxTotalBudgetCents!)
+      : [];
+  const selectionPool = withinBudgetIndices.length >= 3 ? withinBudgetIndices : allIndices;
+
+  const priorityChampion = pick(selectionPool, primaryScores, computed);
+  const remaining = selectionPool.filter((index) => index !== priorityChampion);
+  const balancedBudgetPool =
+    input.maxTotalBudgetCents !== undefined
+      ? remaining.filter((index) => computed[index]!.totalCents <= input.maxTotalBudgetCents!)
+      : [];
+  const balancedValue = pick(
+    balancedBudgetPool.length > 0 ? balancedBudgetPool : remaining,
+    composites,
+    computed,
+  );
   const lowFrictionComfort = pick(
     remaining.filter((index) => index !== balancedValue),
     lowFriction,
@@ -268,14 +290,29 @@ export const optimizeParetoPackages = (input: ParetoOptimizerInput): ParetoPacka
   );
 
   return [
-    toPackage(computed[priorityChampion]!, 'package_a', 'priority_champion', composites[priorityChampion]!, target),
-    toPackage(computed[balancedValue]!, 'package_b', 'balanced_value', composites[balancedValue]!, target),
+    toPackage(
+      computed[priorityChampion]!,
+      'package_a',
+      'priority_champion',
+      composites[priorityChampion]!,
+      target,
+      input.maxTotalBudgetCents,
+    ),
+    toPackage(
+      computed[balancedValue]!,
+      'package_b',
+      'balanced_value',
+      composites[balancedValue]!,
+      target,
+      input.maxTotalBudgetCents,
+    ),
     toPackage(
       computed[lowFrictionComfort]!,
       'package_c',
       'low_friction_comfort',
       composites[lowFrictionComfort]!,
       target,
+      input.maxTotalBudgetCents,
     ),
   ];
 };

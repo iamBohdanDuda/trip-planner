@@ -5,8 +5,16 @@ import { getRequestUser } from '@mastra/core/utils';
 import { writeAuditEvent } from './audit-logger';
 
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+const BARE_URL_RE = /https?:\/\/[^\s)>\]]+/g;
 const SECRET_LEAK_RE =
   /(?:TURSO_AUTH_TOKEN|GROQ_API_KEY|DUFFEL_|LITEAPI_|MASTRA_JWT_SECRET|sk-[A-Za-z0-9]{20,})/;
+
+const splitTrailingPunctuation = (rawUrl: string): { url: string; trailing: string } => {
+  const match = rawUrl.match(/([.,;:!?]+)$/);
+  if (!match) return { url: rawUrl, trailing: '' };
+  const trailing = match[1]!;
+  return { url: rawUrl.slice(0, -trailing.length), trailing };
+};
 
 /**
  * Strips any Markdown link not present in the run-scoped verified URL registry,
@@ -41,7 +49,7 @@ export class LinkGroundingOutputProcessor implements Processor<'link-grounding-o
             abort('Blocked potential secret/token exposure in model output.');
           }
 
-          const text = part.text.replace(
+          const afterMarkdown = part.text.replace(
             MARKDOWN_LINK_RE,
             (full: string, label: string, url: string) => {
               if (allowed.has(url)) return full;
@@ -49,6 +57,13 @@ export class LinkGroundingOutputProcessor implements Processor<'link-grounding-o
               return `${label} [unverified link removed]`;
             },
           );
+
+          const text = afterMarkdown.replace(BARE_URL_RE, (raw: string) => {
+            const { url, trailing } = splitTrailingPunctuation(raw);
+            if (allowed.has(url)) return raw;
+            stripped += 1;
+            return `[unverified link removed]${trailing}`;
+          });
 
           return { ...part, text };
         }),

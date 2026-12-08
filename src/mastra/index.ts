@@ -1,4 +1,5 @@
 import { Mastra } from '@mastra/core/mastra';
+import { destinationRecommendationAgent } from './agents/destination-recommendation-agent';
 import { intakePriorityAgent } from './agents/intake-priority-agent';
 import { itineraryNarratorAgent } from './agents/itinerary-narrator-agent';
 import { quarantineExtractorAgent } from './agents/quarantine-extractor-agent';
@@ -30,6 +31,7 @@ export const mastra = new Mastra({
   agents: {
     tripConciergeSupervisor,
     intakePriorityAgent,
+    destinationRecommendationAgent,
     quarantineExtractorAgent,
     itineraryNarratorAgent,
   },

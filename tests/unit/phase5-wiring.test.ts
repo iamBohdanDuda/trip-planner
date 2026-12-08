@@ -26,6 +26,7 @@ let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigr
 let mastra: typeof import('../../src/mastra/index')['mastra'];
 let quarantineExtractorAgent: typeof import('../../src/mastra/agents/quarantine-extractor-agent')['quarantineExtractorAgent'];
 let intakePriorityAgent: typeof import('../../src/mastra/agents/intake-priority-agent')['intakePriorityAgent'];
+let destinationRecommendationAgent: typeof import('../../src/mastra/agents/destination-recommendation-agent')['destinationRecommendationAgent'];
 let itineraryNarratorAgent: typeof import('../../src/mastra/agents/itinerary-narrator-agent')['itineraryNarratorAgent'];
 let VERIFIED_URL_REGISTRY_KEY: typeof import('../../src/mastra/agents/itinerary-narrator-agent')['VERIFIED_URL_REGISTRY_KEY'];
 let tripConciergeSupervisor: typeof import('../../src/mastra/agents/trip-concierge-supervisor')['tripConciergeSupervisor'];
@@ -76,6 +77,9 @@ beforeAll(async () => {
   ({ mastra } = await import('../../src/mastra/index'));
   ({ quarantineExtractorAgent } = await import('../../src/mastra/agents/quarantine-extractor-agent'));
   ({ intakePriorityAgent } = await import('../../src/mastra/agents/intake-priority-agent'));
+  ({ destinationRecommendationAgent } = await import(
+    '../../src/mastra/agents/destination-recommendation-agent'
+  ));
   ({ itineraryNarratorAgent, VERIFIED_URL_REGISTRY_KEY } = await import(
     '../../src/mastra/agents/itinerary-narrator-agent'
   ));
@@ -128,6 +132,7 @@ describe('Phase 5 Mastra v1 wiring and workflow lifecycle', () => {
       expect.arrayContaining([
         'tripConciergeSupervisor',
         'intakePriorityAgent',
+        'destinationRecommendationAgent',
         'quarantineExtractorAgent',
         'itineraryNarratorAgent',
       ]),
@@ -148,8 +153,55 @@ describe('Phase 5 Mastra v1 wiring and workflow lifecycle', () => {
 
     const subagents = await tripConciergeSupervisor.listAgents();
     expect(Object.keys(subagents)).toEqual(
-      expect.arrayContaining(['intakePriorityAgent', 'itineraryNarratorAgent']),
+      expect.arrayContaining([
+        'intakePriorityAgent',
+        'destinationRecommendationAgent',
+        'itineraryNarratorAgent',
+      ]),
     );
+
+    const recommenderTools = await destinationRecommendationAgent.listTools();
+    expect(Object.keys(recommenderTools)).toHaveLength(0);
+
+    const { LinkGroundingOutputProcessor } = await import(
+      '../../src/mastra/security/output-processors'
+    );
+    const recommenderOutputs = await destinationRecommendationAgent.listConfiguredOutputProcessors();
+    expect(recommenderOutputs.length).toBe(1);
+    const recGuard = recommenderOutputs[0];
+    if (!(recGuard instanceof LinkGroundingOutputProcessor)) {
+      throw new Error('Expected LinkGroundingOutputProcessor');
+    }
+    const [scrubbedRec] = await recGuard.processOutputResult({
+      messages: [
+        {
+          id: 'rec-1',
+          role: 'assistant',
+          createdAt: new Date(0),
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'text',
+                text: 'Visit Krakow (~$850 approx). Link: https://booking.com/krakow and [Flights](https://google.com/flights).',
+              },
+            ],
+          },
+        },
+      ],
+      abort: (reason?: string): never => {
+        throw new Error(reason);
+      },
+    });
+    const recText = scrubbedRec!.content.parts
+      .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+      .map((p) => p.text)
+      .join('');
+    expect(recText).not.toContain('https://');
+    expect(recText).toContain('[unverified link removed]');
+
+    const intakeTools = await intakePriorityAgent.listTools();
+    expect(Object.keys(intakeTools)).toContain('resolveFlexibleDatesTool');
 
     const supervisorWorkflows = await tripConciergeSupervisor.listWorkflows();
     expect(Object.keys(supervisorWorkflows)).toContain('tripPlanningWorkflow');
@@ -609,5 +661,43 @@ describe('Phase 5 Mastra v1 wiring and workflow lifecycle', () => {
     );
     expect(statuses).toContain('success');
     expect(createOrderMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('completes links_only flow with flexible anytime dates and budget-gap metadata', async () => {
+    const wf = registerWithStorage(createTripPlanningWorkflow({ enforceDailyRateLimit: false }));
+    const run = await wf.createRun();
+    const result = await run.start({
+      inputData: {
+        userId: 'user-1',
+        originIata: 'JFK',
+        destinationCity: 'Krakow',
+        dateFlexibility: 'anytime',
+        tripDurationNights: 4,
+        adults: 2,
+        children: 0,
+        currency: 'USD',
+        maxTotalBudget: 500,
+        primaryPriority: 'total_budget',
+        needCarRental: false,
+        stayType: 'either',
+        bookingIntent: 'links_only',
+      },
+      requestContext: makeAuthContext('user-1'),
+    });
+
+    expect(result.status).toBe('success');
+    if (result.status !== 'success') throw new Error('Expected success');
+
+    expect(result.result.status).toBe('completed_links_delivered');
+    expect(result.result.flexibleDateNote).toContain('4 nights');
+    expect(result.result.budgetSummary).toMatchObject({
+      maxTotalBudgetCents: 50_000,
+      currency: 'USD',
+      exceedsMaxBudget: true,
+    });
+    expect(result.result.budgetSummary!.budgetGapCents).toBeGreaterThan(0);
+    expect(result.result.packages.every((pkg) => pkg.withinBudget === false)).toBe(true);
+    expect(result.result.nuances.some((n) => n.includes('Budget alert:'))).toBe(true);
+    expect(result.result.verifiedLinks.length).toBeGreaterThanOrEqual(3);
   });
 });
