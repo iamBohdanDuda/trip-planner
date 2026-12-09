@@ -1,13 +1,17 @@
-import { Agent, type ModelWithRetries } from '@mastra/core/agent';
-import type { RequestContext } from '@mastra/core/request-context';
+import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
+import { DuffelTestAdapter } from '../adapters/duffel-test-adapter';
+import { env } from '../config/env';
+import { freeTierErrorProcessors, modelChainFor } from '../llm/free-model-router';
 import { resolveFlexibleDateWindow } from '../domain/flexible-dates';
 import { tripMemory } from '../memory/trip-memory';
 import { DateFlexibilitySchema, TravelSeasonSchema } from '../schemas/trip';
-import { tripInputProcessors } from '../security/input-processors';
+import { deterministicInputProcessors } from '../security/input-processors';
+import { getCachedJson, setCachedJson } from '../storage/cache';
 import { geocodeCity, geocodeTool } from '../tools/geo-weather-fx';
+
+const IATA_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const CITY_IATA_INDEX: Record<string, { iata: string; city: string; countryCode: string }> = {
   amsterdam: { iata: 'AMS', city: 'Amsterdam', countryCode: 'NL' },
@@ -67,7 +71,11 @@ const COUNTRY_DEFAULT_IATA: Record<string, string> = {
 
 export const resolveIataCodeForCity = async (
   cityOrCode: string,
-): Promise<{ iata: string | null; countryCode: string | null; source: 'index' | 'geocode' | 'unresolved' }> => {
+): Promise<{
+  iata: string | null;
+  countryCode: string | null;
+  source: 'index' | 'places' | 'geocode' | 'unresolved';
+}> => {
   const trimmed = cityOrCode.trim();
   if (/^[A-Z]{3}$/.test(trimmed)) {
     return { iata: trimmed, countryCode: null, source: 'index' };
@@ -80,11 +88,29 @@ export const resolveIataCodeForCity = async (
   }
 
   const geocoded = await geocodeCity(trimmed).catch(() => null);
+  const countryCode = geocoded?.countryCode.toUpperCase() || null;
+
+  // The country default sends Malaga to MAD: ask Duffel Places for the city's own airport first.
+  if (env.DUFFEL_ACCESS_TOKEN) {
+    const cacheKey = `iata:${normalized}`;
+    const cached = await getCachedJson<{ iata: string }>(cacheKey).catch(() => null);
+    // async wrapper: the adapter constructor throws synchronously when sandbox mode is off.
+    const lookup = async () => new DuffelTestAdapter().suggestAirportIata(trimmed);
+    const iata = cached?.iata ?? (await lookup().catch(() => null));
+    if (iata) {
+      if (!cached) {
+        await setCachedJson(cacheKey, 'duffel-places', { iata }, IATA_CACHE_TTL_MS).catch(
+          () => undefined,
+        );
+      }
+      return { iata, countryCode, source: 'places' };
+    }
+  }
+
   if (geocoded) {
-    const fallbackIata = COUNTRY_DEFAULT_IATA[geocoded.countryCode.toLowerCase()] ?? null;
     return {
-      iata: fallbackIata,
-      countryCode: geocoded.countryCode.toUpperCase() || null,
+      iata: COUNTRY_DEFAULT_IATA[geocoded.countryCode.toLowerCase()] ?? null,
+      countryCode,
       source: 'geocode',
     };
   }
@@ -103,7 +129,7 @@ export const resolveIataCodeTool = createTool({
     city: z.string(),
     iata: z.string().nullable(),
     countryCode: z.string().nullable(),
-    source: z.enum(['index', 'geocode', 'unresolved']),
+    source: z.enum(['index', 'places', 'geocode', 'unresolved']),
   }),
   execute: async ({ city }) => {
     const resolved = await resolveIataCodeForCity(city);
@@ -131,16 +157,6 @@ export const resolveFlexibleDatesTool = createTool({
   }),
   execute: async (input) => resolveFlexibleDateWindow(input),
 });
-
-const resolveIntakeModel = async ({
-  requestContext,
-}: {
-  requestContext?: RequestContext;
-}): Promise<ModelWithRetries[]> => {
-  const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
-  const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelChain('intake', cooledDown);
-};
 
 /**
  * Elicits trip constraints, primary priority dimension, and booking intent before
@@ -180,14 +196,16 @@ Rules:
 - Persist non-PII preferences (homeAirportIata, preferredCurrency, primaryPriority, priorityWeights, stayPreference, carTransmission, bookingModePreference, preferredVibes, preferredRegions, typicalTripNights) in WorkingMemory, omitting any unknown optional fields instead of passing "" or 0.
 - NEVER ask for, accept, or store passport numbers, dates of birth, street addresses, or payment card numbers in WorkingMemory or replies.
 - Once ready, return a clean structured summary of the validated TripRequest fields (including dateFlexibility, targetMonth/targetSeason, tripDurationNights, and any resolved sample dates) so the supervisor can launch tripPlanningWorkflow.`,
-  model: resolveIntakeModel,
+  model: modelChainFor('intake'),
+  errorProcessors: freeTierErrorProcessors(),
   tools: {
     resolveIataCodeTool,
     geocodeTool,
     resolveFlexibleDatesTool,
   },
   memory: tripMemory,
-  inputProcessors: tripInputProcessors,
+  // Reached only via the supervisor, whose LLM guards already checked the user's turn.
+  inputProcessors: deterministicInputProcessors,
   defaultOptions: {
     maxSteps: 5,
   },

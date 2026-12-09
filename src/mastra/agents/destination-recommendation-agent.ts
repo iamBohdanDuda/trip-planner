@@ -1,19 +1,8 @@
-import { Agent, type ModelWithRetries } from '@mastra/core/agent';
-import type { RequestContext } from '@mastra/core/request-context';
-import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
+import { Agent } from '@mastra/core/agent';
+import { freeTierErrorProcessors, modelChainFor } from '../llm/free-model-router';
 import { tripMemory } from '../memory/trip-memory';
-import { tripInputProcessors } from '../security/input-processors';
+import { deterministicInputProcessors } from '../security/input-processors';
 import { LinkGroundingOutputProcessor } from '../security/output-processors';
-
-const resolveRecommenderModel = async ({
-  requestContext,
-}: {
-  requestContext?: RequestContext;
-}): Promise<ModelWithRetries[]> => {
-  const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
-  const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelChain('recommender', cooledDown);
-};
 
 const RECOMMENDER_INSTRUCTIONS = `You are the Exploratory Destination & Vibe Recommender.
 Your role is to help travelers who do NOT yet have concrete constraints (destination, dates, or trip parameters) suitable for running the resource-heavy live search workflow.
@@ -42,10 +31,12 @@ export const createDestinationRecommendationAgent = () =>
     description:
       'Suggests approximate destination and timing-window ideas based on vibes, region, and rough budget with zero search tools and zero real links or live prices.',
     instructions: RECOMMENDER_INSTRUCTIONS,
-    model: resolveRecommenderModel,
+    model: modelChainFor('recommender'),
+    errorProcessors: freeTierErrorProcessors(),
     tools: {},
     memory: tripMemory,
-    inputProcessors: tripInputProcessors,
+    // Reached only via the supervisor, whose LLM guards already checked the user's turn.
+    inputProcessors: deterministicInputProcessors,
     outputProcessors: [new LinkGroundingOutputProcessor(() => new Set())],
     defaultOptions: {
       maxSteps: 3,

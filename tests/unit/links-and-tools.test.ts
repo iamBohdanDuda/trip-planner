@@ -34,7 +34,6 @@ type ToolResult = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let setCachedJson: typeof import('../../src/mastra/storage/cache')['setCachedJson'];
 let env: typeof import('../../src/mastra/config/env')['env'];
@@ -84,7 +83,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   ({ setCachedJson } = await import('../../src/mastra/storage/cache'));
   await runMigrations();
@@ -137,7 +136,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
@@ -339,6 +337,32 @@ describe('Phase 3 LinkVerifier', () => {
 
     fetchMock.mockResolvedValueOnce(htmlResponse('Page not found'));
     expect(await verifier.verify(candidate)).toBeNull();
+  });
+
+  it('reads at most a bounded prefix of an HTML body without content-length', async () => {
+    const verifier = new LinkVerifier(fetchMock as unknown as typeof fetch);
+    let pulledBytes = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = new TextEncoder().encode(`<title>Museum</title>${'x'.repeat(65_536)}`);
+        pulledBytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(endless, { status: 200, headers: { 'content-type': 'text/html' } }),
+    );
+
+    const link = await verifier.verify({
+      label: 'Endless page',
+      url: 'https://www.example-museum.org/',
+      category: 'attraction',
+      provider: 'official',
+      source: 'poi',
+    });
+
+    expect(link?.verificationTier).toBe('verified-live-200');
+    expect(pulledBytes).toBeLessThan(1_000_000);
   });
 
   it('follows at most two redirects and re-checks each hop for SSRF', async () => {

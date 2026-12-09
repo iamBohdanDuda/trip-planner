@@ -29,7 +29,6 @@ const validEnv = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: (typeof import('../../src/mastra/storage/migrations'))['runMigrations'];
 let DeterministicPiiScrubber: (typeof import('../../src/mastra/security/input-processors'))['DeterministicPiiScrubber'];
 let tripInputProcessors: (typeof import('../../src/mastra/security/input-processors'))['tripInputProcessors'];
@@ -80,7 +79,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   await runMigrations();
 
@@ -120,7 +119,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
@@ -336,10 +334,8 @@ describe('Phase 6 Security & Reliability Regression Matrix', () => {
     expect(cooledDown.has('google')).toBe(true);
 
     expect(selectFreeModelId('intake', cooledDown, false)).toBe('groq/openai/gpt-oss-120b');
-    expect(selectFreeModelId('orchestrator', cooledDown, false)).toBe('openrouter/free');
-    expect(selectFreeModelId('narrator', cooledDown, true)).toBe(
-      'nvidia/meta/llama-3.3-70b-instruct',
-    );
+    expect(selectFreeModelId('orchestrator', cooledDown, false)).toBe('cerebras/gpt-oss-120b');
+    expect(selectFreeModelId('narrator', cooledDown, true)).toBe('cerebras/gpt-oss-120b');
 
     // Agents resolve fallback model dynamically when google is cooled down in Turso.
     const resolvedIntakeModel = await intakePriorityAgent.getModel();
@@ -350,5 +346,107 @@ describe('Phase 6 Security & Reliability Regression Matrix', () => {
     expect(
       String((resolvedNarratorModel as { modelId?: string }).modelId ?? resolvedNarratorModel),
     ).not.toContain('gemini');
+  });
+  it('10. fails over past a 429 without waiting out Retry-After and cools down every 429ing provider', async () => {
+    const hosts: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        hosts.push(new URL(String(input instanceof Request ? input.url : input)).host);
+        return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+          status: 429,
+          headers: { 'retry-after': '20', 'content-type': 'application/json' },
+        });
+      }),
+    );
+    const { Agent } = await import('@mastra/core/agent');
+    const { modelChainFor, freeTierErrorProcessors } = await import(
+      '../../src/mastra/llm/free-model-router'
+    );
+    const agent = new Agent({
+      id: 'failover-probe',
+      name: 'failover-probe',
+      instructions: 'x',
+      model: modelChainFor('security_guard'),
+      errorProcessors: freeTierErrorProcessors(),
+    });
+
+    const started = Date.now();
+    await expect(agent.generate('hello')).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // groq then google (cerebras has no key in this env); one call each, no same-model retry.
+    expect(hosts).toEqual(['api.groq.com', 'generativelanguage.googleapis.com']);
+    expect(await getCooledDownProviders()).toEqual(new Set(['groq', 'google']));
+  });
+  it('11. leaves budgets, date ranges and flight numbers intact while still redacting real PII', async () => {
+    const { scrubPii } = await import('../../src/mastra/security/input-processors');
+    for (const benign of [
+      'budget 1000-1500 EUR',
+      'budget 1000 1500 usd',
+      'dates 2026-05-12 2026-05-16',
+      'flight LH 1234 5678',
+      'between 10000-15000 UAH',
+    ]) {
+      expect(scrubPii(benign)).toBe(benign);
+    }
+    expect(scrubPii('card 4111 1111 1111 1111')).toBe('card [REDACTED_CARD]');
+    expect(scrubPii('call +380 44 123 4567')).toContain('[REDACTED_PHONE]');
+    expect(scrubPii('call 020 7946 0958')).toContain('[REDACTED_PHONE]');
+  });
+  it('12. strips an ungrounded URL split across streamed chunks before the client sees it', async () => {
+    const { Agent } = await import('@mastra/core/agent');
+    const deltas = ['Book [flight](https://www.google.com/travel/flights?q=WAW) or htt', 'ps://evil.exa', 'mple/pay now.'];
+    const streamingModel = {
+      specificationVersion: 'v2',
+      provider: 'mock',
+      modelId: 'mock-stream',
+      supportedUrls: {},
+      doGenerate: async () => {
+        throw new Error('stream only');
+      },
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'stream-start', warnings: [] });
+            controller.enqueue({ type: 'text-start', id: 't1' });
+            for (const delta of deltas) controller.enqueue({ type: 'text-delta', id: 't1', delta });
+            controller.enqueue({ type: 'text-end', id: 't1' });
+            controller.enqueue({
+              type: 'finish',
+              finishReason: 'stop',
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            });
+            controller.close();
+          },
+        }),
+      }),
+    };
+    const agent = new Agent({
+      id: 'stream-grounding-probe',
+      name: 'stream-grounding-probe',
+      instructions: 'x',
+      model: streamingModel as never,
+      outputProcessors: [
+        new LinkGroundingOutputProcessor(
+          () => new Set(['https://www.google.com/travel/flights?q=WAW']),
+        ),
+      ],
+    });
+
+    const output = await agent.stream('hi');
+    let streamed = '';
+    for await (const chunk of output.textStream) streamed += chunk;
+
+    expect(streamed).not.toContain('evil.example');
+    expect(streamed).toContain('[unverified link removed]');
+    expect(streamed).toContain('[flight](https://www.google.com/travel/flights?q=WAW)');
+  });
+
+  it('13. aborts when output contains a real-looking provider key or a loaded secret value', async () => {
+    const { containsSecret } = await import('../../src/mastra/security/output-processors');
+    expect(containsSecret('here you go: gsk_abcdefghijklmnopqrstu')).toBe(true);
+    expect(containsSecret('key AIzaSyA1234567890abcdefghijklmnop')).toBe(true);
+    expect(containsSecret(`salt is ${'b'.repeat(32)}`)).toBe(true); // AUDIT_LOG_SALT value
+    expect(containsSecret('Your Lisbon trip costs 1234 EUR.')).toBe(false);
   });
 });

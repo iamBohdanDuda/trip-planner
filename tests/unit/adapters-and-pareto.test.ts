@@ -13,7 +13,6 @@ const validEnv = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let env: typeof import('../../src/mastra/config/env')['env'];
 
@@ -142,7 +141,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   await runMigrations();
   ({ env } = await import('../../src/mastra/config/env'));
@@ -177,7 +176,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
@@ -189,6 +187,34 @@ describe('Phase 4 sandbox adapters', () => {
       /SANDBOX_ONLY/,
     );
     expect(() => new LiteApiSandboxAdapter({ apiKey: 'sandbox-key' })).toThrow(/SANDBOX_ONLY/);
+  });
+
+  it('resolves a city to its own airport via Duffel Places', async () => {
+    const adapter = new DuffelTestAdapter({
+      accessToken: 'duffel_test_abc',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            { type: 'city', iata_code: 'LON' },
+            { type: 'airport', iata_code: 'LHR' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    expect(await adapter.suggestAirportIata('Málaga')).toBe('LHR');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://api.duffel.com/places/suggestions?query=M%C3%A1laga',
+      expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ type: 'airport', iata_code: '<x>' }] }), { status: 200 }),
+    );
+    expect(await adapter.suggestAirportIata('nowhere')).toBeNull();
   });
 
   it('rejects a non-test Duffel token before any network call', async () => {

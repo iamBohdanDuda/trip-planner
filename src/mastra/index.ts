@@ -1,8 +1,4 @@
 import { Mastra } from '@mastra/core/mastra';
-import { destinationRecommendationAgent } from './agents/destination-recommendation-agent';
-import { intakePriorityAgent } from './agents/intake-priority-agent';
-import { itineraryNarratorAgent } from './agents/itinerary-narrator-agent';
-import { quarantineExtractorAgent } from './agents/quarantine-extractor-agent';
 import { tripConciergeSupervisor } from './agents/trip-concierge-supervisor';
 import {
   budgetMathScorer,
@@ -10,14 +6,11 @@ import {
   priorityAlignmentScorer,
 } from './evals/trip-scorers';
 import { mastraJwtAuth } from './security/auth';
-import { storage, vectorStore } from './storage/libsql';
+import { storage } from './storage/libsql';
 import { tripPlanningWorkflow } from './workflows/trip-planning-workflow';
 
 export const mastra = new Mastra({
   storage,
-  vectors: {
-    tripVectors: vectorStore,
-  },
   server: {
     auth: mastraJwtAuth,
   },
@@ -28,12 +21,10 @@ export const mastra = new Mastra({
     backpressure: 'queue',
     defaultTimeoutMs: 300_000,
   },
+  // Only the supervisor is an API endpoint. Sub-agents are reached through it (delegation)
+  // or the workflow, so they cannot be called directly to skip its rate limit and LLM guards.
   agents: {
     tripConciergeSupervisor,
-    intakePriorityAgent,
-    destinationRecommendationAgent,
-    quarantineExtractorAgent,
-    itineraryNarratorAgent,
   },
   workflows: {
     'trip-planning-workflow': tripPlanningWorkflow,

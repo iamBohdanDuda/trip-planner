@@ -31,6 +31,7 @@ type DuffelOffer = {
 };
 
 type DuffelOfferListResponse = { data?: { offers?: DuffelOffer[] } };
+type DuffelPlacesResponse = { data?: Array<{ type?: string; iata_code?: string | null }> };
 type DuffelOfferResponse = { data?: DuffelOffer };
 type DuffelOrderResponse = {
   data?: {
@@ -120,6 +121,17 @@ export class DuffelTestAdapter implements FlightBookingAdapter {
 
     if (!response.ok) throw new Error(`Duffel HTTP ${response.status}`);
     return (await response.json()) as T;
+  }
+
+  /** Airport IATA code for a city name via Duffel Places (read-only reference data). */
+  async suggestAirportIata(query: string): Promise<string | null> {
+    const data = await this.request<DuffelPlacesResponse>(
+      `/places/suggestions?query=${encodeURIComponent(query)}`,
+      { method: 'GET' },
+    );
+    const places = data.data ?? [];
+    const code = (places.find((place) => place.type === 'airport') ?? places[0])?.iata_code;
+    return code && /^[A-Z]{3}$/.test(code) ? code : null;
   }
 
   async searchOffers(params: FlightSearchInput): Promise<NormalizedFlightOffer[]> {

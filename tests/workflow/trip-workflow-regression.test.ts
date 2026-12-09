@@ -22,7 +22,6 @@ const validEnv = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: (typeof import('../../src/mastra/storage/migrations'))['runMigrations'];
 let createTripPlanningWorkflow: (typeof import('../../src/mastra/workflows/trip-planning-workflow'))['createTripPlanningWorkflow'];
 let linkGroundingScorer: (typeof import('../../src/mastra/evals/trip-scorers'))['linkGroundingScorer'];
@@ -99,7 +98,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   await runMigrations();
 
@@ -124,7 +123,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
@@ -343,6 +341,208 @@ describe('Phase 6 Workflow HITL & Scorer Regression Suite', () => {
     expect(createOrderMock).toHaveBeenCalledTimes(1);
   });
 
+  it('6b. measures drift against the approved package, not package_a (no false re-suspend)', async () => {
+    const prices: Record<string, number> = { off_cheap: 30_000, off_direct: 45_000 };
+    const createOrderMock = vi.fn(async (input: { offerId: string }) => ({
+      orderId: `ord_${input.offerId}`,
+      bookingReference: 'REF123',
+      totalCents: prices[input.offerId]!,
+      currency: 'EUR',
+      isSandbox: true,
+    }));
+    const offer = (offerId: string, stops: number, durationMinutes: number) => ({
+      offerId,
+      airline: 'TAP',
+      flightNumber: 'TP1',
+      totalCents: prices[offerId]!,
+      currency: 'EUR',
+      stops,
+      durationMinutes,
+      departTime: '2026-05-10T08:00:00Z',
+      arriveTime: '2026-05-10T12:00:00Z',
+      verifiedLinks: [],
+    });
+    const flightAdapter: FlightBookingAdapter = {
+      mode: 'sandbox',
+      searchOffers: async () => [offer('off_cheap', 2, 600), offer('off_direct', 0, 180)],
+      repriceOffer: async (offerId) => ({
+        offerId,
+        totalCents: prices[offerId]!, // unchanged price
+        currency: 'EUR',
+        expiresAt: '2026-05-10T00:00:00Z',
+      }),
+      createOrder: createOrderMock,
+    };
+    const wf = registerWorkflow(
+      createTripPlanningWorkflow({ flightAdapter: () => flightAdapter, enforceDailyRateLimit: false }),
+    );
+
+    const run = await wf.createRun();
+    const initial = await run.start({
+      inputData: baseTripInput('user-1', 'sandbox_book_with_approval'),
+      requestContext: makeAuthContext('user-1'),
+    });
+    if (initial.status !== 'suspended') throw new Error('Expected suspended');
+    const payload = initial.steps[initial.suspended[0]![0]!]?.suspendPayload as {
+      quotedTotalCents: number;
+      confirmationNonce: string;
+      packages: Array<{ id: string; totalCents: number; itemizedCosts: Array<{ label: string; amountCents: number }> }>;
+    };
+    const directPackage = payload.packages.find(
+      (pkg) => pkg.itemizedCosts.find((cost) => cost.label === 'Flight')?.amountCents === 45_000,
+    );
+    if (!directPackage) throw new Error('Expected a package bound to the direct flight');
+    expect(directPackage.id).not.toBe('package_a');
+    // Precondition for the bug: package_a's quote differs from this package by more than 5%.
+    expect(Math.abs(directPackage.totalCents - payload.quotedTotalCents) / payload.quotedTotalCents).toBeGreaterThan(0.05);
+
+    const approved = await run.resume({
+      step: 'hitl-booking-gate',
+      resumeData: {
+        decision: 'approve',
+        selectedPackageId: directPackage.id,
+        bookFlights: true,
+        bookStay: false,
+        maxApprovedCents: directPackage.totalCents,
+        confirmationNonce: payload.confirmationNonce,
+      },
+      requestContext: makeAuthContext('user-1'),
+    });
+
+    expect(approved.status).toBe('success');
+    if (approved.status !== 'success') throw new Error('Expected success');
+    expect(approved.result.status).toBe('sandbox_booked');
+    expect(createOrderMock).toHaveBeenCalledTimes(1);
+    expect(createOrderMock.mock.calls[0]![0].offerId).toBe('off_direct');
+  });
+
+  it('6c. converts offers in a currency outside EUR/USD/GBP instead of failing the run', async () => {
+    const flightAdapter: FlightBookingAdapter = {
+      mode: 'sandbox',
+      searchOffers: async () => [
+        {
+          offerId: 'off_chf',
+          airline: 'LX',
+          flightNumber: 'LX1',
+          totalCents: 40_000,
+          currency: 'CHF',
+          stops: 0,
+          durationMinutes: 200,
+          departTime: '2026-05-10T08:00:00Z',
+          arriveTime: '2026-05-10T12:00:00Z',
+          verifiedLinks: [],
+        },
+      ],
+      repriceOffer: async (offerId) => ({ offerId, totalCents: 40_000, currency: 'CHF', expiresAt: '' }),
+      createOrder: vi.fn(),
+    };
+    const wf = registerWorkflow(
+      createTripPlanningWorkflow({ flightAdapter: () => flightAdapter, enforceDailyRateLimit: false }),
+    );
+
+    const run = await wf.createRun();
+    const result = await run.start({
+      inputData: baseTripInput('user-1', 'sandbox_book_with_approval'),
+      requestContext: makeAuthContext('user-1'),
+    });
+
+    expect(result.status).toBe('suspended');
+    if (result.status !== 'suspended') throw new Error('Expected suspended');
+    const payload = result.steps[result.suspended[0]![0]!]?.suspendPayload as {
+      packages: Array<{ currency: string; itemizedCosts: Array<{ label: string; amountCents: number }> }>;
+    };
+    const flightAmounts = payload.packages.map(
+      (pkg) => pkg.itemizedCosts.find((cost) => cost.label === 'Flight')?.amountCents,
+    );
+    expect(flightAmounts).toContain(36_000); // 40,000 CHF cents at the stubbed 0.9 rate
+    expect(payload.packages.every((pkg) => pkg.currency === 'EUR')).toBe(true);
+
+    // Unchanged CHF reprice must be compared in EUR: no false drift re-suspend.
+    const suspended = payload as unknown as {
+      packages: Array<{
+        id: 'package_a' | 'package_b' | 'package_c';
+        totalCents: number;
+        itemizedCosts: Array<{ label: string; amountCents: number }>;
+      }>;
+      confirmationNonce: string;
+    };
+    const selected = suspended.packages.find(
+      (pkg) => pkg.itemizedCosts.find((cost) => cost.label === 'Flight')?.amountCents === 36_000,
+    )!;
+    vi.mocked(flightAdapter.createOrder).mockResolvedValue({
+      orderId: 'ord_chf',
+      bookingReference: 'LX0001',
+      totalCents: 40_000,
+      currency: 'CHF',
+      isSandbox: true,
+    });
+    const approved = await run.resume({
+      step: 'hitl-booking-gate',
+      resumeData: {
+        decision: 'approve',
+        selectedPackageId: selected.id,
+        bookFlights: true,
+        bookStay: false,
+        maxApprovedCents: selected.totalCents,
+        confirmationNonce: suspended.confirmationNonce,
+      },
+      requestContext: makeAuthContext('user-1'),
+    });
+    expect(approved.status).toBe('success');
+    if (approved.status !== 'success') throw new Error('Expected success');
+    expect(approved.result.status).toBe('sandbox_booked');
+  });
+
+  it('6d. keeps every POI in the plan when one scraped page reports closed days', async () => {
+    const { setCachedJson } = await import('../../src/mastra/storage/cache');
+    const { poiCacheKey } = await import('../../src/mastra/tools/attractions-nuances');
+    const { EMPTY_QUARANTINE_EXTRACTION } = await import(
+      '../../src/mastra/agents/quarantine-extractor-agent'
+    );
+    const poi = (name: string, lat: number, lon: number) => ({
+      name,
+      category: 'tourism.museum',
+      lat,
+      lon,
+      address: null,
+      website: null,
+      mapsLink: `https://www.google.com/maps/search/?api=1&query=${lat}%2C${lon}`,
+    });
+    await setCachedJson(
+      poiCacheKey({ city: 'Lisbon', countryCode: 'PT', month: '2026-05', category: 'attractions' }),
+      'attractions',
+      {
+        pois: [poi('Museu A', 38.71, -9.14), poi('Torre B', 38.69, -9.21)],
+        untrustedWebData: '<untrusted_web_data source="t">Museu A: closed all week in May.</untrusted_web_data>',
+        verifiedLinks: [],
+      },
+      60_000,
+    );
+    const wf = registerWorkflow(
+      createTripPlanningWorkflow({
+        enforceDailyRateLimit: false,
+        // One page's facts: they describe one venue, not every attraction in the city.
+        extractQuarantine: async () => ({
+          ...EMPTY_QUARANTINE_EXTRACTION,
+          closedDays: [0, 1, 2, 3, 4, 5, 6],
+          advanceBookingRequired: true,
+        }),
+      }),
+    );
+
+    const run = await wf.createRun();
+    const result = await run.start({
+      inputData: baseTripInput('user-1', 'links_only'),
+      requestContext: makeAuthContext('user-1'),
+    });
+    if (result.status !== 'success') throw new Error('Expected success');
+    const plan = result.result.dayByDayPlan as Array<{ zones: Array<{ pois: Array<{ name: string }> }> }>;
+    const planned = plan.flatMap((day) => day.zones.flatMap((zone) => zone.pois.map((p) => p.name)));
+
+    expect(planned.sort()).toEqual(['Museu A', 'Torre B']);
+    expect(result.result.nuances.join(' ')).toMatch(/closed/i);
+  });
+
   it('7. enforces idempotent retry on concurrent resume() calls (only 1 order created)', async () => {
     const createOrderMock = vi.fn(async (input: { idempotencyKey: string }) => {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -487,6 +687,44 @@ describe('Phase 6 Workflow HITL & Scorer Regression Suite', () => {
       "SELECT event_type FROM security_audit_logs WHERE event_type = 'HITL_BAILED'",
     );
     expect(audit.rows).toHaveLength(1);
+  });
+
+  it('9. keeps verified links of a run grounded on later requests with a fresh requestContext', async () => {
+    const { getAllowedUrlsFromContext } = await import('../../src/mastra/agents/itinerary-narrator-agent');
+    const { LinkGroundingOutputProcessor } = await import('../../src/mastra/security/output-processors');
+    const wf = registerWorkflow(createTripPlanningWorkflow({ enforceDailyRateLimit: false }));
+    const run = await wf.createRun();
+    const result = await run.start({
+      inputData: baseTripInput('user-1', 'links_only'),
+      requestContext: makeAuthContext('user-1'),
+    });
+    if (result.status !== 'success') throw new Error('Expected success');
+    const link = result.result.verifiedLinks[0]!.url;
+
+    // A HITL resume or a follow-up turn is a new HTTP request: a fresh requestContext.
+    const presentTo = async (userId: string) => {
+      const processor = new LinkGroundingOutputProcessor(() =>
+        getAllowedUrlsFromContext(makeAuthContext(userId)),
+      );
+      const [message] = await processor.processOutputResult({
+        messages: [
+          {
+            id: 'follow-up',
+            role: 'assistant',
+            createdAt: new Date(0),
+            content: { format: 2, parts: [{ type: 'text', text: `Book here: [deal](${link})` }] },
+          },
+        ],
+        abort: (reason?: string): never => {
+          throw new Error(reason);
+        },
+      });
+      const part = message!.content.parts[0]!;
+      return part.type === 'text' ? part.text : '';
+    };
+
+    expect(await presentTo('user-1')).toContain(`[deal](${link})`);
+    expect(await presentTo('user-2')).toContain('[unverified link removed]');
   });
 
   it('scores end-to-end links_only workflow output at 1.0 across all Phase 6 createScorer evals via runEvals', async () => {

@@ -1,9 +1,8 @@
-import { Agent, type ModelWithRetries } from '@mastra/core/agent';
-import type { RequestContext } from '@mastra/core/request-context';
+import { Agent } from '@mastra/core/agent';
 import { getRequestUser } from '@mastra/core/utils';
-import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
+import { freeTierErrorProcessors, modelChainFor } from '../llm/free-model-router';
 import { tripMemory } from '../memory/trip-memory';
-import { tripInputProcessors } from '../security/input-processors';
+import { ChatBurstLimiter, tripInputProcessors } from '../security/input-processors';
 import { LinkGroundingOutputProcessor } from '../security/output-processors';
 import { tripPlanningWorkflow } from '../workflows/trip-planning-workflow';
 import { destinationRecommendationAgent } from './destination-recommendation-agent';
@@ -12,16 +11,6 @@ import {
   getAllowedUrlsFromContext,
   itineraryNarratorAgent,
 } from './itinerary-narrator-agent';
-
-const resolveOrchestratorModel = async ({
-  requestContext,
-}: {
-  requestContext?: RequestContext;
-}): Promise<ModelWithRetries[]> => {
-  const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
-  const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelChain('orchestrator', cooledDown);
-};
 
 /**
  * Top-level Mastra v1 Supervisor coordinating intake, deterministic workflow
@@ -49,9 +38,11 @@ Coordinate travel planning cleanly using your subagents and deterministic workfl
 4. Grounded Presentation (delegate to itineraryNarratorAgent):
    - Pass the workflow's 3 Pareto packages, dayByDayPlan, nuances, verifiedLinks, and any flexibleDateNote or budgetSummary to itineraryNarratorAgent to format the final response.
    - NEVER construct, guess, or alter any URL yourself.`,
-  model: resolveOrchestratorModel,
+  model: modelChainFor('orchestrator'),
+  errorProcessors: freeTierErrorProcessors(),
   memory: tripMemory,
-  inputProcessors: tripInputProcessors,
+  // Burst limit first: a flood is rejected before any guard LLM call spends quota.
+  inputProcessors: [new ChatBurstLimiter(), ...tripInputProcessors],
   outputProcessors: ({ requestContext }) => [
     new LinkGroundingOutputProcessor(() => getAllowedUrlsFromContext(requestContext)),
   ],

@@ -5,6 +5,8 @@ const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'tr
 const envSchema = z
   .object({
     MASTRA_JWT_SECRET: z.string().min(32),
+    /** Expected JWT `iss`; set it when the signing secret is shared with other services. */
+    MASTRA_JWT_ISSUER: z.string().optional(),
     AUDIT_LOG_SALT: z.string().min(32),
     SANDBOX_ONLY: booleanFlag.default(true),
     ENABLE_LIVE_BOOKINGS: booleanFlag.default(false),

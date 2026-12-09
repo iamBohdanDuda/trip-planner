@@ -48,3 +48,16 @@ const statements = [
 export const runMigrations = async (): Promise<void> => {
   await libsqlClient.batch(statements);
 };
+
+let migrationsPromise: Promise<void> | null = null;
+
+/** Runs the idempotent DDL once per process; a failed attempt is retried on the next call. */
+export const ensureMigrations = (): Promise<void> => {
+  if (!migrationsPromise) {
+    migrationsPromise = runMigrations().catch((error) => {
+      migrationsPromise = null;
+      throw error;
+    });
+  }
+  return migrationsPromise;
+};

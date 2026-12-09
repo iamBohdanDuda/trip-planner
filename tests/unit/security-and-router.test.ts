@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,6 @@ const validEnv = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let mastraJwtAuth: typeof import('../../src/mastra/security/auth')['mastraJwtAuth'];
 let requireAuthenticatedUser: typeof import('../../src/mastra/security/auth')['requireAuthenticatedUser'];
@@ -65,7 +64,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   await runMigrations();
 
@@ -102,7 +101,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
@@ -168,13 +166,46 @@ describe('Phase 2 input processors', () => {
     expect(result.rows[0]!.user_hash).not.toContain('user-1');
   });
 
-  it('keeps the mandatory input processor order', () => {
+  it('keeps the mandatory input processor order (PII scrubbed before any LLM guard)', () => {
     expect(tripInputProcessors.map((processor) => processor.id)).toEqual([
       'unicode-normalizer',
+      'deterministic-pii-scrubber',
       'prompt-injection-detector',
       'moderation',
-      'deterministic-pii-scrubber',
     ]);
+  });
+
+  it('runs LLM guards fail-closed on the last message with a fallback model chain', () => {
+    for (const id of ['prompt-injection-detector', 'moderation']) {
+      const guard = tripInputProcessors.find((processor) => processor.id === id) as unknown as {
+        errorStrategy: string;
+        lastMessageOnly: boolean;
+      };
+      expect(guard.errorStrategy).toBe('strict');
+      expect(guard.lastMessageOnly).toBe(true);
+    }
+  });
+
+  it('rejects the 13th chat turn in a minute and audits RATE_LIMITED', async () => {
+    const { ChatBurstLimiter } = await import('../../src/mastra/security/input-processors');
+    const limiter = new ChatBurstLimiter();
+    const requestContext = new RequestContext();
+    requestContext.setRaw(MASTRA_NORMALIZED_USER_KEY, { id: 'burst-user' });
+    const abort = (reason?: string): never => {
+      throw new Error(reason);
+    };
+    const messages = [message('hi')];
+
+    for (let i = 0; i < 12; i += 1) {
+      await expect(limiter.processInput({ messages, abort, requestContext })).resolves.toBe(messages);
+    }
+    await expect(limiter.processInput({ messages, abort, requestContext })).rejects.toThrow(
+      /Rate limit exceeded/,
+    );
+    const audit = await libsqlClient.execute(
+      "SELECT event_type FROM security_audit_logs WHERE event_type = 'RATE_LIMITED'",
+    );
+    expect(audit.rows).toHaveLength(1);
   });
 });
 
@@ -331,8 +362,8 @@ describe('Phase 2 audit logger', () => {
 
     const result = await libsqlClient.execute('SELECT * FROM security_audit_logs');
     const row = result.rows[0]!;
-    const expectedHash = createHash('sha256')
-      .update(`user-1${validEnv.AUDIT_LOG_SALT}`)
+    const expectedHash = createHmac('sha256', validEnv.AUDIT_LOG_SALT)
+      .update('user-1')
       .digest('hex');
 
     expect(row.user_hash).toBe(expectedHash);
@@ -351,27 +382,71 @@ describe('Phase 2 free model router', () => {
     expect(selectFreeModelId('recommender', new Set(['google']), false)).toBe(
       'groq/openai/gpt-oss-120b',
     );
-    expect(selectFreeModelId('intake', new Set(['google', 'groq']), false)).toBe('openrouter/free');
-    expect(selectFreeModelId('intake', new Set(['google', 'groq']), true)).toBe(
-      'nvidia/meta/llama-3.3-70b-instruct',
+    expect(selectFreeModelId('intake', new Set(['google', 'groq']), false)).toBe(
+      'cerebras/gpt-oss-120b',
     );
-    expect(selectFreeModelId('security_guard', new Set(['groq']), false)).toBe(
+    expect(selectFreeModelId('intake', new Set(['google', 'groq', 'cerebras']), false)).toBe(
+      'openrouter/openrouter/free',
+    );
+    expect(selectFreeModelId('intake', new Set(['google', 'groq', 'cerebras']), true)).toBe(
+      'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+    );
+    expect(selectFreeModelId('security_guard', new Set(['groq', 'cerebras']), false)).toBe(
       'google/gemini-3.5-flash-lite',
     );
     expect(
-      selectFreeModelId('narrator', new Set(['google', 'nvidia', 'openrouter']), true),
+      selectFreeModelId(
+        'narrator',
+        new Set(['google', 'nvidia', 'openrouter', 'cerebras', 'groq']),
+        true,
+      ),
     ).toBe('google/gemini-3.5-flash-lite');
   });
 
   it('builds an ordered fallback chain ending in the fallback model', () => {
     expect(selectFreeModelChain('intake', new Set(['google']), false).map((entry) => entry.model)).toEqual([
       'groq/openai/gpt-oss-120b',
-      'openrouter/free',
+      'cerebras/gpt-oss-120b',
+      'openrouter/openrouter/free',
       'google/gemini-3.5-flash-lite',
     ]);
-    expect(selectFreeModelChain('narrator', new Set(['google', 'nvidia', 'openrouter']), true)).toEqual([
-      { model: 'google/gemini-3.5-flash-lite', maxRetries: 1 },
+    expect(
+      selectFreeModelChain('narrator', new Set(['google', 'nvidia', 'openrouter', 'cerebras', 'groq']), true),
+    ).toEqual([{ model: 'google/gemini-3.5-flash-lite', maxRetries: 0 }]);
+  });
+
+  it('only uses model IDs present in the Mastra provider registry', async () => {
+    const { PROVIDER_REGISTRY } = await import('@mastra/core/llm');
+    const roles = ['orchestrator', 'intake', 'recommender', 'quarantine_extract', 'security_guard', 'narrator'] as const;
+    for (const role of roles) {
+      for (const { model } of selectFreeModelChain(role, new Set(), true)) {
+        const [provider, ...rest] = String(model).split('/');
+        const models = (PROVIDER_REGISTRY as Record<string, { models: readonly string[] }>)[provider!]?.models;
+        expect(models, `${model}`).toContain(rest.join('/'));
+      }
+    }
+  });
+
+  it('drops keyless providers from agent chains (Mastra throws instead of falling back)', async () => {
+    const { providersWithoutKey, modelChainFor } = await import('../../src/mastra/llm/free-model-router');
+    expect(providersWithoutKey()).toEqual(
+      new Set(['google', 'groq', 'cerebras', 'nvidia', 'openrouter']),
+    );
+    const chain = await modelChainFor('intake')();
+    expect(chain.map((entry) => (entry.model as { modelId: string }).modelId)).toEqual([
+      'gemini-3.5-flash-lite',
     ]);
+  });
+
+  it('records a cooldown from a 429 provider error, honouring retry-after', async () => {
+    const { recordCooldownFromError } = await import('../../src/mastra/llm/free-model-router');
+    await recordCooldownFromError('groq', { statusCode: 500 });
+    expect(await getCooledDownProviders()).toEqual(new Set());
+
+    await recordCooldownFromError('groq', { statusCode: 429, responseHeaders: { 'retry-after': '30' } });
+    expect(await getCooledDownProviders()).toEqual(new Set(['groq']));
+    now += 30_001;
+    expect(await getCooledDownProviders()).toEqual(new Set());
   });
 
   it('persists cooldowns without shortening a longer one', async () => {
