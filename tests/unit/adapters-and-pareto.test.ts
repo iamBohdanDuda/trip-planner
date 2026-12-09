@@ -189,6 +189,34 @@ describe('Phase 4 sandbox adapters', () => {
     expect(() => new LiteApiSandboxAdapter({ apiKey: 'sandbox-key' })).toThrow(/SANDBOX_ONLY/);
   });
 
+  it('resolves a city to its own airport via Duffel Places', async () => {
+    const adapter = new DuffelTestAdapter({
+      accessToken: 'duffel_test_abc',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            { type: 'city', iata_code: 'LON' },
+            { type: 'airport', iata_code: 'LHR' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    expect(await adapter.suggestAirportIata('Málaga')).toBe('LHR');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://api.duffel.com/places/suggestions?query=M%C3%A1laga',
+      expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ type: 'airport', iata_code: '<x>' }] }), { status: 200 }),
+    );
+    expect(await adapter.suggestAirportIata('nowhere')).toBeNull();
+  });
+
   it('rejects a non-test Duffel token before any network call', async () => {
     const adapter = new DuffelTestAdapter({
       accessToken: 'duffel_live_abc',

@@ -127,9 +127,10 @@ const isBlockedAddress = (address: string): boolean => {
  * Deterministic SSRF gate for every outbound URL (search tools, LinkVerifier,
  * Jina/Firecrawl fetchers). Throws on unsafe targets before a socket opens.
  *
- * shortcut: DNS is validated before the fetch but not pinned to the resolved IP,
- * so a rebinding attacker can still race it. Upgrade when fetchers accept
- * arbitrary user-supplied hosts rather than a fixed provider allowlist.
+ * ponytail: DNS is validated before the fetch but not pinned to the resolved IP. A rebinding
+ * race can only redirect the TLS handshake (https + port 443 are enforced), and an internal host
+ * cannot present a certificate for the attacker's hostname, so no HTTP request is ever sent.
+ * Pin the IP (undici Agent `connect.lookup`) if plain-http or custom-CA targets are ever allowed.
  */
 export const assertSafeOutboundUrl = async (rawUrl: string): Promise<URL> => {
   let url: URL;

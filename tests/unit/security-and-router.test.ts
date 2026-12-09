@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -362,8 +362,8 @@ describe('Phase 2 audit logger', () => {
 
     const result = await libsqlClient.execute('SELECT * FROM security_audit_logs');
     const row = result.rows[0]!;
-    const expectedHash = createHash('sha256')
-      .update(`user-1${validEnv.AUDIT_LOG_SALT}`)
+    const expectedHash = createHmac('sha256', validEnv.AUDIT_LOG_SALT)
+      .update('user-1')
       .digest('hex');
 
     expect(row.user_hash).toBe(expectedHash);

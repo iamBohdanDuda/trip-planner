@@ -8,7 +8,7 @@ Guidance for AI coding agents working in `trip-planner` (Mastra v1 + Turso LibSQ
 
 - **Runtime**: Node.js `>= 22.13.0`, TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`), ESM (`"type": "module"`).
 - **Root Mastra entry**: [`src/mastra/index.ts`](src/mastra/index.ts)
-- **Architecture docs**: [`docs/README.md`](docs/README.md) and `docs/01-*` through `docs/08-*` (`src/mastra/` is the source of truth for implemented behavior).
+- **Architecture docs**: `docs/README.md` and `docs/01-*` through `docs/08-*`, local only (gitignored, so absent in fresh clones). They are the original blueprint; `src/mastra/` is the source of truth, and `docs/README.md` lists the superseded decisions.
 
 ## Common Commands
 
@@ -33,7 +33,7 @@ Run `npm run typecheck` and `npx vitest run` after any code change. Also run `np
 - `src/mastra/links/` — Deterministic deep-link builders (`deep-link-builders.ts`) and 3-tier `LinkVerifier` + `VerifiedUrlRegistry` (`link-verifier.ts`).
 - `src/mastra/tools/` — Read-only search/geo/weather/FX tools (`flight-search.ts`, `stay-search.ts`, `car-search.ts`, `geo-weather-fx.ts`, `attractions-nuances.ts`).
 - `src/mastra/adapters/` — Swappable booking adapters (`duffel-test-adapter.ts`, `liteapi-sandbox-adapter.ts`, `car-rental-adapter.ts`).
-- `src/mastra/domain/` — Pure deterministic logic: Haversine `<= 2.5 km` day clustering (`spatial-clustering.ts`) and 3-package Pareto scorer (`pareto-optimizer.ts`).
+- `src/mastra/domain/` — Pure deterministic logic: Haversine `<= 2.5 km` day clustering (`spatial-clustering.ts`), 3-package Pareto scorer (`pareto-optimizer.ts`), candidate bundles + EUR-calibrated estimates + HITL price-drift math (`trip-pricing.ts`), and flexible dates (`flexible-dates.ts`).
 - `src/mastra/agents/` — `tripConciergeSupervisor`, `intakePriorityAgent`, `quarantineExtractorAgent`, `itineraryNarratorAgent`.
 - `src/mastra/workflows/trip-planning-workflow.ts` — Main `createWorkflow` graph with `.parallel()`, `.branch()`, `suspend()`, `resume()`, and `bail()`.
 - `src/mastra/evals/trip-scorers.ts` — `linkGroundingScorer`, `budgetMathScorer`, `priorityAlignmentScorer`.

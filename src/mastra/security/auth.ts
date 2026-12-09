@@ -3,7 +3,10 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { getRequestUser } from '@mastra/core/utils';
 import { env } from '../config/env';
 
-export const mastraJwtAuth = new MastraJwtAuth({ secret: env.MASTRA_JWT_SECRET });
+export const mastraJwtAuth = new MastraJwtAuth({
+  secret: env.MASTRA_JWT_SECRET,
+  ...(env.MASTRA_JWT_ISSUER ? { issuer: env.MASTRA_JWT_ISSUER } : {}),
+});
 
 export type AuthenticatedUser = { id: string };
 

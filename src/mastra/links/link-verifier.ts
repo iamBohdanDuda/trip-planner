@@ -45,6 +45,22 @@ export const stripTrackingParams = (rawUrl: string): string => {
   return url.toString();
 };
 
+/** Reads at most `maxBytes` of the body (the <title> is near the top), then cancels the stream. */
+const readPrefix = async (response: Response, maxBytes: number): Promise<string> => {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (size < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader.cancel().catch(() => undefined);
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, maxBytes));
+};
+
 export type LinkSource = 'builder' | 'search' | 'poi';
 
 export type LinkCandidate = {
@@ -136,10 +152,9 @@ export class LinkVerifier {
 
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.includes('text/html')) return true;
-      if (Number(response.headers.get('content-length') ?? '0') > MAX_HTML_BYTES) return true;
 
       try {
-        const html = await response.text();
+        const html = await readPrefix(response, MAX_HTML_BYTES);
         const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '';
         return !SOFT_404_RE.test(title);
       } catch {

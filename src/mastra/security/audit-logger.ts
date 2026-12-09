@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import { libsqlClient } from '../storage/libsql';
 
@@ -17,7 +17,7 @@ export type AuditEventType =
 export type AuditSeverity = 'info' | 'warn' | 'error';
 
 export const hashUserId = (userId: string): string =>
-  createHash('sha256').update(`${userId}${env.AUDIT_LOG_SALT}`).digest('hex');
+  createHmac('sha256', env.AUDIT_LOG_SALT).update(userId).digest('hex');
 
 /**
  * Persists a compact security event. Callers must pass non-PII details only:

@@ -339,6 +339,32 @@ describe('Phase 3 LinkVerifier', () => {
     expect(await verifier.verify(candidate)).toBeNull();
   });
 
+  it('reads at most a bounded prefix of an HTML body without content-length', async () => {
+    const verifier = new LinkVerifier(fetchMock as unknown as typeof fetch);
+    let pulledBytes = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = new TextEncoder().encode(`<title>Museum</title>${'x'.repeat(65_536)}`);
+        pulledBytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(endless, { status: 200, headers: { 'content-type': 'text/html' } }),
+    );
+
+    const link = await verifier.verify({
+      label: 'Endless page',
+      url: 'https://www.example-museum.org/',
+      category: 'attraction',
+      provider: 'official',
+      source: 'poi',
+    });
+
+    expect(link?.verificationTier).toBe('verified-live-200');
+    expect(pulledBytes).toBeLessThan(1_000_000);
+  });
+
   it('follows at most two redirects and re-checks each hop for SSRF', async () => {
     const verifier = new LinkVerifier(fetchMock as unknown as typeof fetch);
     const candidate = {
