@@ -34,7 +34,6 @@ type ToolResult = {
 
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let setCachedJson: typeof import('../../src/mastra/storage/cache')['setCachedJson'];
 let env: typeof import('../../src/mastra/config/env')['env'];
@@ -84,7 +83,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   ({ setCachedJson } = await import('../../src/mastra/storage/cache'));
   await runMigrations();
@@ -137,7 +136,6 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 

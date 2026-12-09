@@ -30,7 +30,6 @@ const validEnv = {
 };
 
 let storage: (typeof import('../../src/mastra/storage/libsql'))['storage'];
-let vectorStore: (typeof import('../../src/mastra/storage/libsql'))['vectorStore'];
 let libsqlClient: (typeof import('../../src/mastra/storage/libsql'))['libsqlClient'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let getCachedJson: typeof import('../../src/mastra/storage/cache')['getCachedJson'];
@@ -201,7 +200,7 @@ describe('Phase 1 storage', () => {
       vi.stubEnv(key, value);
     }
 
-    ({ storage, vectorStore, libsqlClient } = await import('../../src/mastra/storage/libsql'));
+    ({ storage, libsqlClient } = await import('../../src/mastra/storage/libsql'));
     ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
     ({ getCachedJson, setCachedJson } = await import('../../src/mastra/storage/cache'));
     await runMigrations();
@@ -219,7 +218,6 @@ describe('Phase 1 storage', () => {
 
   afterAll(async () => {
     await storage.close();
-    await vectorStore.close();
     vi.unstubAllEnvs();
   });
 

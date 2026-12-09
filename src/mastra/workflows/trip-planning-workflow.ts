@@ -20,7 +20,7 @@ import { DeepLinkCarRentalAdapter } from '../adapters/car-rental-adapter';
 import { DuffelTestAdapter } from '../adapters/duffel-test-adapter';
 import { LiteApiSandboxAdapter } from '../adapters/liteapi-sandbox-adapter';
 import { resolveIataCodeForCity } from '../agents/intake-priority-agent';
-import { VERIFIED_URL_REGISTRY_KEY } from '../agents/itinerary-narrator-agent';
+import { persistVerifiedUrls, VERIFIED_URL_REGISTRY_KEY } from '../agents/itinerary-narrator-agent';
 import {
   EMPTY_QUARANTINE_EXTRACTION,
   type QuarantineExtraction,
@@ -46,7 +46,7 @@ import { writeAuditEvent } from '../security/audit-logger';
 import { assertQuoteOwnership, requireAuthenticatedUser } from '../security/auth';
 import { consumeDailySearchBudget } from '../security/rate-limiter';
 import { libsqlClient } from '../storage/libsql';
-import { runMigrations } from '../storage/migrations';
+import { ensureMigrations } from '../storage/migrations';
 import { attractionsNuancesTool, sanitizeUntrustedText } from '../tools/attractions-nuances';
 import { flightSearchTool } from '../tools/flight-search';
 import { fxTool, geocodeCity, weatherTool } from '../tools/geo-weather-fx';
@@ -55,6 +55,7 @@ import { staySearchTool } from '../tools/stay-search';
 const MS_PER_DAY = 86_400_000;
 const QUOTE_TTL_MS = 15 * 60 * 1000;
 const MAX_PRICE_DRIFT_RATIO = 0.05;
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const FALLBACK_CITY_COORDS: Record<string, { lat: number; lon: number; countryCode: string }> = {
   amsterdam: { lat: 52.3676, lon: 4.9041, countryCode: 'NL' },
@@ -66,17 +67,6 @@ const FALLBACK_CITY_COORDS: Record<string, { lat: number; lon: number; countryCo
   paris: { lat: 48.8566, lon: 2.3522, countryCode: 'FR' },
   rome: { lat: 41.9028, lon: 12.4964, countryCode: 'IT' },
   warsaw: { lat: 52.2297, lon: 21.0122, countryCode: 'PL' },
-};
-
-let migrationsPromise: Promise<void> | null = null;
-const ensureMigrations = (): Promise<void> => {
-  if (!migrationsPromise) {
-    migrationsPromise = runMigrations().catch((error) => {
-      migrationsPromise = null;
-      throw error;
-    });
-  }
-  return migrationsPromise;
 };
 
 const NormalizedContextSchema = z.object({
@@ -180,6 +170,8 @@ export const HitlSuspendPayloadSchema = z.object({
   verifiedLinks: z.array(VerifiedLinkSchema),
   cancellationSummary: z.string(),
   message: z.string(),
+  /** Set on a price-drift re-suspend: the package whose live price `quotedTotalCents` is. */
+  requotedPackageId: z.string().optional(),
 });
 
 export const TripPlanningWorkflowOutputSchema = z.object({
@@ -229,6 +221,31 @@ const safeNonceEqual = (a: string, b: string): boolean => {
 
 const fallbackCoordsFor = (city: string) =>
   FALLBACK_CITY_COORDS[city.trim().toLowerCase()] ?? { lat: 0, lon: 0, countryCode: '' };
+
+/** (0, 0) is the "geocoding failed" sentinel: never search weather or POIs at Null Island. */
+const hasKnownCoords = (coords: { lat: number; lon: number }): boolean =>
+  !(coords.lat === 0 && coords.lon === 0);
+
+/** Adds `base -> target` rates for every base not already in `fxRates`; unavailable pairs are skipped. */
+const addFxRates = async (
+  fxRates: Record<string, number>,
+  bases: Iterable<string>,
+  target: string,
+): Promise<void> => {
+  const missing = [...new Set(bases)].filter((base) => base !== target && !(base in fxRates));
+  await Promise.all(
+    missing.map(async (base) => {
+      try {
+        const fx = await fxTool.execute!({ base, target }, {});
+        if (fx && 'rate' in fx && typeof fx.rate === 'number' && fx.rate > 0) {
+          fxRates[base] = fx.rate;
+        }
+      } catch {
+        // Skip unavailable FX pair.
+      }
+    }),
+  );
+};
 
 const formatMoneyCents = (cents: number, currency: string): string =>
   `${(cents / 100).toFixed(2)} ${currency}`;
@@ -685,8 +702,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
           pickupDate: request.departDate,
           dropoffDate: request.returnDate,
           currency: request.currency,
-          pickupLat: coords.lat,
-          pickupLon: coords.lon,
+          ...(hasKnownCoords(coords) ? { pickupLat: coords.lat, pickupLon: coords.lon } : {}),
         });
         const verifiedLinks = dedupeLinks(options.flatMap((option) => option.verifiedLinks));
         return { options, verifiedLinks };
@@ -713,8 +729,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
             ...(coords.countryCode.length === 2 ? { countryCode: coords.countryCode } : {}),
             month: request.departDate.slice(0, 7),
             category: 'attractions',
-            lat: coords.lat,
-            lon: coords.lon,
+            ...(hasKnownCoords(coords) ? { lat: coords.lat, lon: coords.lon } : {}),
             limit: 6,
           },
           {},
@@ -789,34 +804,24 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       let weatherDaily: z.infer<typeof WeatherDaySchema>[] = [];
       const fxRates: Record<string, number> = { [request.currency]: 1 };
 
-      try {
-        const wx = await weatherTool.execute!(
-          {
-            lat: coords.lat,
-            lon: coords.lon,
-            startDate: request.departDate,
-            endDate: request.returnDate,
-          },
-          {},
-        );
-        if (wx && 'daily' in wx) weatherDaily = wx.daily;
-      } catch {
-        // Weather is optional enrichment.
+      if (hasKnownCoords(coords)) {
+        try {
+          const wx = await weatherTool.execute!(
+            {
+              lat: coords.lat,
+              lon: coords.lon,
+              startDate: request.departDate,
+              endDate: request.returnDate,
+            },
+            {},
+          );
+          if (wx && 'daily' in wx) weatherDaily = wx.daily;
+        } catch {
+          // Weather is optional enrichment.
+        }
       }
 
-      const sourceCurrencies = ['EUR', 'USD', 'GBP'].filter((code) => code !== request.currency);
-      await Promise.all(
-        sourceCurrencies.map(async (base) => {
-          try {
-            const fx = await fxTool.execute!({ base, target: request.currency }, {});
-            if (fx && 'rate' in fx && typeof fx.rate === 'number' && fx.rate > 0) {
-              fxRates[base] = fx.rate;
-            }
-          } catch {
-            // Skip unavailable FX pair.
-          }
-        }),
-      );
+      await addFxRates(fxRates, ['EUR', 'USD', 'GBP'], request.currency);
 
       return { weatherDaily, fxRates };
     },
@@ -853,26 +858,48 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
       if (requestContext) {
         requestContext.set(VERIFIED_URL_REGISTRY_KEY as never, registry as never);
       }
+      // Later requests (resume, follow-up turns) get a fresh requestContext: persist the allowlist.
+      await persistVerifiedUrls(request.userId, registry.toSet()).catch(() => undefined);
+
+      // The FX step ran in parallel, before offer currencies were known: fetch any missing
+      // pair now, and drop offers still unconvertible rather than failing the whole run.
+      const fxRates = { ...weatherFx.fxRates, [request.currency]: 1 };
+      const ticketCurrency = attractions.extraction.currency;
+      await addFxRates(
+        fxRates,
+        [
+          ...flights.offers.map((offer) => offer.currency),
+          ...stays.options.map((option) => option.currency),
+          ...cars.options.map((option) => option.currency),
+          ...(ticketCurrency ? [ticketCurrency] : []),
+        ],
+        request.currency,
+      );
+      const convertible = (currency: string): boolean => currency in fxRates;
 
       const { candidates, metaByCandidateId } = buildCandidateBundles({
         request,
-        flights: flights.offers,
-        stays: stays.options,
-        cars: cars.options,
-        attractions,
+        flights: flights.offers.filter((offer) => convertible(offer.currency)),
+        stays: stays.options.filter((option) => convertible(option.currency)),
+        cars: cars.options.filter((option) => convertible(option.currency)),
+        attractions:
+          ticketCurrency && !convertible(ticketCurrency)
+            ? { ...attractions, extraction: { ...attractions.extraction, ticketPrice: null } }
+            : attractions,
         nights,
       });
 
       const maxTotalBudgetCents =
         request.maxTotalBudget != null ? Math.round(request.maxTotalBudget * 100) : undefined;
 
-      const packages = optimizeParetoPackages({
+      const scoredPackages = optimizeParetoPackages({
         currency: request.currency,
         primaryPriority: request.primaryPriority,
         candidates,
         maxTotalBudgetCents,
-        fxRates: weatherFx.fxRates,
+        fxRates,
       });
+      const packages = scoredPackages.map(({ candidateId: _candidateId, ...pkg }) => pkg);
 
       const budgetSummary =
         maxTotalBudgetCents !== undefined
@@ -889,64 +916,18 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
             })()
           : undefined;
 
-      // Match each ranked ParetoPackage back to its underlying candidate/offer metadata by itemized amounts & total.
+      // Bind each package to its candidate's real offer ids, in request-currency cents.
       const offerBindings: Record<string, z.infer<typeof OfferBindingSchema>> = {};
-      const candidateCostMap = new Map(
-        candidates.map((candidate) => {
-          const convert = (cents: number, curr: string) =>
-            curr === request.currency
-              ? cents
-              : Math.round(cents * (weatherFx.fxRates[curr] ?? 1));
-          const flightCents = candidate.flight
-            ? convert(candidate.flight.totalCents, candidate.flight.currency)
-            : 0;
-          const stayCents = candidate.stay
-            ? convert(candidate.stay.totalCents, candidate.stay.currency)
-            : 0;
-          const carCents = candidate.car
-            ? convert(
-                Math.round((candidate.car.priceBandCents.min + candidate.car.priceBandCents.max) / 2),
-                candidate.car.currency,
-              )
-            : 0;
-          const attractionCents = candidate.attractions.reduce(
-            (sum, item) => sum + convert(item.totalCents, item.currency),
-            0,
-          );
-          const otherCents = carCents + attractionCents + candidate.transitTaxBufferCents;
-          return [
-            candidate.id,
-            {
-              ...metaByCandidateId[candidate.id]!,
-              flightCents,
-              stayCents,
-              otherCents,
-              totalCents: flightCents + stayCents + otherCents,
-            },
-          ];
-        }),
-      );
-
-      for (const pkg of packages) {
-        const pkgFlightCents = pkg.itemizedCosts.find((c) => c.label === 'Flight')?.amountCents ?? 0;
-        const pkgStayCents = pkg.itemizedCosts.find((c) => c.label === 'Stay')?.amountCents ?? 0;
-        const entries = [...candidateCostMap.values()];
-        const matched =
-          entries.find(
-            (entry) =>
-              entry.totalCents === pkg.totalCents &&
-              entry.flightCents === pkgFlightCents &&
-              entry.stayCents === pkgStayCents,
-          ) ??
-          entries.find((entry) => entry.totalCents === pkg.totalCents) ?? {
-            flightOfferId: null,
-            stayOptionId: null,
-            flightCents: pkgFlightCents,
-            stayCents: pkgStayCents,
-            otherCents: 0,
-            totalCents: pkg.totalCents,
-          };
-        offerBindings[pkg.id] = matched;
+      for (const pkg of scoredPackages) {
+        const flightCents = pkg.itemizedCosts.find((c) => c.label === 'Flight')?.amountCents ?? 0;
+        const stayCents = pkg.itemizedCosts.find((c) => c.label === 'Stay')?.amountCents ?? 0;
+        offerBindings[pkg.id] = {
+          ...metaByCandidateId[pkg.candidateId]!,
+          flightCents,
+          stayCents,
+          otherCents: pkg.totalCents - flightCents - stayCents,
+          totalCents: pkg.totalCents,
+        };
       }
 
       const weatherByDate = new Map(weatherFx.weatherDaily.map((day) => [day.date, day]));
@@ -965,8 +946,10 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
         lat: poi.lat,
         lon: poi.lon,
         indoor: /museum|gallery|indoor|aquarium/i.test(`${poi.category} ${poi.name}`),
-        closedDays: attractions.extraction.closedDays,
-        advanceBookingRequired: attractions.extraction.advanceBookingRequired,
+        // The extraction summarises one scraped page, not each venue: stamping its closed days
+        // on every POI dropped whole itineraries. It is reported in `nuances` instead.
+        closedDays: [],
+        advanceBookingRequired: false,
       }));
 
       const dayByDayPlan = buildDayPlans(clusterablePois, dayWindows);
@@ -979,6 +962,16 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
           : []),
         ...(attractions.extraction.openingHours
           ? [`Opening hours note: ${attractions.extraction.openingHours}`]
+          : []),
+        ...(attractions.extraction.closedDays.length > 0
+          ? [
+              `Some attractions are closed on ${attractions.extraction.closedDays
+                .map((day) => WEEKDAY_NAMES[day])
+                .join(', ')}; check each venue's hours before visiting.`,
+            ]
+          : []),
+        ...(attractions.extraction.advanceBookingRequired
+          ? ['At least one flagship attraction requires advance or timed-entry booking.']
           : []),
         ...attractions.extraction.nuances,
       ].map((note) => sanitizeUntrustedText(note, 240));
@@ -1076,7 +1069,15 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
     resumeSchema: HitlResumeSchema,
     suspendSchema: HitlSuspendPayloadSchema,
     outputSchema: TripPlanningWorkflowOutputSchema,
-    execute: async ({ inputData: branchInput, resumeData, suspend, bail, requestContext, runId }) => {
+    execute: async ({
+      inputData: branchInput,
+      resumeData,
+      suspendData,
+      suspend,
+      bail,
+      requestContext,
+      runId,
+    }) => {
       if (branchInput['deliver-links-only']) {
         return branchInput['deliver-links-only'];
       }
@@ -1208,25 +1209,44 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
           otherCents: selectedPackage.totalCents,
           totalCents: selectedPackage.totalCents,
         };
-        const quotedReferenceCents = Number(quoteRow.quoted_total_cents) || selectedPackage.totalCents;
+        // Drift is measured against the package being approved. The stored quote is package_a's
+        // total, or, after a drift re-suspend, the live re-quote of `requotedPackageId`.
+        const quotedReferenceCents =
+          suspendData?.requotedPackageId === selectedPackage.id
+            ? Number(quoteRow.quoted_total_cents)
+            : selectedPackage.totalCents;
 
         let liveFlightCents = binding.flightCents;
         let liveStayCents = binding.stayCents;
         let prebookedStay: { prebookId: string; totalCents: number; currency: string; cancellationPolicy: string } | null =
           null;
 
+        // Live prices arrive in the provider's currency; the quote is in the trip currency.
+        const toQuoteCurrency = async (cents: number, currency: string): Promise<number> => {
+          if (currency === inputData.currency) return cents;
+          const rates: Record<string, number> = {};
+          await addFxRates(rates, [currency], inputData.currency);
+          const rate = rates[currency];
+          if (!rate) {
+            throw new Error(
+              `No FX rate for ${currency}->${inputData.currency}: cannot verify the live price.`,
+            );
+          }
+          return Math.round(cents * rate);
+        };
+
         const flightAdapter =
           resumeData.bookFlights && binding.flightOfferId ? getFlightAdapter() : null;
         if (flightAdapter && binding.flightOfferId) {
           const repriced = await flightAdapter.repriceOffer(binding.flightOfferId);
-          liveFlightCents = repriced.totalCents;
+          liveFlightCents = await toQuoteCurrency(repriced.totalCents, repriced.currency);
         }
 
         const stayAdapter =
           resumeData.bookStay && binding.stayOptionId ? getStayAdapter() : null;
         if (stayAdapter && binding.stayOptionId) {
           prebookedStay = await stayAdapter.prebook(binding.stayOptionId);
-          liveStayCents = prebookedStay.totalCents;
+          liveStayCents = await toQuoteCurrency(prebookedStay.totalCents, prebookedStay.currency);
         }
 
         const liveTotalCents = liveFlightCents + liveStayCents + binding.otherCents;
@@ -1261,6 +1281,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
             quoteId: inputData.quoteId,
             quotedTotalCents: liveTotalCents,
             previousQuotedTotalCents: quotedReferenceCents,
+            requotedPackageId: selectedPackage.id,
             currency: inputData.currency,
             expiresAtMs: Number(quoteRow.expires_at_ms),
             confirmationNonce: String(quoteRow.confirmation_nonce),

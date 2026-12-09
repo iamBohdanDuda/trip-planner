@@ -11,6 +11,8 @@ export type PriorityDimension = z.infer<typeof PriorityDimensionSchema>;
 export type WeightDimension = 'cost' | 'timeConvenience' | 'comfortQuality' | 'locationWalkability';
 export type PriorityWeights = Record<WeightDimension, number>;
 type ParetoPackage = z.infer<typeof ParetoPackageSchema>;
+/** A package plus the candidate it was built from, so callers can bind real offer ids. */
+export type ScoredParetoPackage = ParetoPackage & { candidateId: string };
 type PackageId = ParetoPackage['id'];
 type PackageLabel = ParetoPackage['label'];
 type VerifiedLink = z.infer<typeof VerifiedLinkSchema>;
@@ -132,7 +134,7 @@ const toPackage = (
   score: number,
   currency: string,
   maxTotalBudgetCents?: number,
-): ParetoPackage => {
+): ScoredParetoPackage => {
   const itemizedCosts = [
     { label: 'Flight', amountCents: computed.flightCents },
     { label: 'Stay', amountCents: computed.stayCents },
@@ -143,6 +145,7 @@ const toPackage = (
 
   return {
     id,
+    candidateId: computed.candidate.id,
     label,
     itemizedCosts,
     totalCents: computed.totalCents,
@@ -162,7 +165,7 @@ const toPackage = (
  * Scores explicit bundle candidates and always returns the three v1 packages.
  * Phase 5 builds candidates from search results; this module stays pure TypeScript.
  */
-export const optimizeParetoPackages = (input: ParetoOptimizerInput): ParetoPackage[] => {
+export const optimizeParetoPackages = (input: ParetoOptimizerInput): ScoredParetoPackage[] => {
   if (input.candidates.length < 3) {
     throw new Error('Pareto optimizer requires at least 3 candidate bundles');
   }

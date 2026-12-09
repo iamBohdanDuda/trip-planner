@@ -1,12 +1,11 @@
-import { Agent, type ModelWithRetries } from '@mastra/core/agent';
-import type { RequestContext } from '@mastra/core/request-context';
+import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
+import { freeTierErrorProcessors, modelChainFor } from '../llm/free-model-router';
 import { resolveFlexibleDateWindow } from '../domain/flexible-dates';
 import { tripMemory } from '../memory/trip-memory';
 import { DateFlexibilitySchema, TravelSeasonSchema } from '../schemas/trip';
-import { tripInputProcessors } from '../security/input-processors';
+import { deterministicInputProcessors } from '../security/input-processors';
 import { geocodeCity, geocodeTool } from '../tools/geo-weather-fx';
 
 const CITY_IATA_INDEX: Record<string, { iata: string; city: string; countryCode: string }> = {
@@ -132,16 +131,6 @@ export const resolveFlexibleDatesTool = createTool({
   execute: async (input) => resolveFlexibleDateWindow(input),
 });
 
-const resolveIntakeModel = async ({
-  requestContext,
-}: {
-  requestContext?: RequestContext;
-}): Promise<ModelWithRetries[]> => {
-  const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
-  const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelChain('intake', cooledDown);
-};
-
 /**
  * Elicits trip constraints, primary priority dimension, and booking intent before
  * running search quotas, persisting non-PII preferences in WorkingMemory.
@@ -180,14 +169,16 @@ Rules:
 - Persist non-PII preferences (homeAirportIata, preferredCurrency, primaryPriority, priorityWeights, stayPreference, carTransmission, bookingModePreference, preferredVibes, preferredRegions, typicalTripNights) in WorkingMemory, omitting any unknown optional fields instead of passing "" or 0.
 - NEVER ask for, accept, or store passport numbers, dates of birth, street addresses, or payment card numbers in WorkingMemory or replies.
 - Once ready, return a clean structured summary of the validated TripRequest fields (including dateFlexibility, targetMonth/targetSeason, tripDurationNights, and any resolved sample dates) so the supervisor can launch tripPlanningWorkflow.`,
-  model: resolveIntakeModel,
+  model: modelChainFor('intake'),
+  errorProcessors: freeTierErrorProcessors(),
   tools: {
     resolveIataCodeTool,
     geocodeTool,
     resolveFlexibleDatesTool,
   },
   memory: tripMemory,
-  inputProcessors: tripInputProcessors,
+  // Reached only via the supervisor, whose LLM guards already checked the user's turn.
+  inputProcessors: deterministicInputProcessors,
   defaultOptions: {
     maxSteps: 5,
   },

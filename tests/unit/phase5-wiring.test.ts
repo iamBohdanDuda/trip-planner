@@ -21,7 +21,6 @@ const validEnv = {
 
 let libsqlClient: typeof import('../../src/mastra/storage/libsql')['libsqlClient'];
 let storage: typeof import('../../src/mastra/storage/libsql')['storage'];
-let vectorStore: typeof import('../../src/mastra/storage/libsql')['vectorStore'];
 let runMigrations: typeof import('../../src/mastra/storage/migrations')['runMigrations'];
 let mastra: typeof import('../../src/mastra/index')['mastra'];
 let quarantineExtractorAgent: typeof import('../../src/mastra/agents/quarantine-extractor-agent')['quarantineExtractorAgent'];
@@ -70,7 +69,7 @@ beforeAll(async () => {
     vi.stubEnv(key, value);
   }
 
-  ({ libsqlClient, storage, vectorStore } = await import('../../src/mastra/storage/libsql'));
+  ({ libsqlClient, storage } = await import('../../src/mastra/storage/libsql'));
   ({ runMigrations } = await import('../../src/mastra/storage/migrations'));
   await runMigrations();
 
@@ -117,26 +116,19 @@ afterEach(() => {
 
 afterAll(async () => {
   await storage.close();
-  await vectorStore.close();
   vi.unstubAllEnvs();
 });
 
 describe('Phase 5 Mastra v1 wiring and workflow lifecycle', () => {
-  it('registers agents, workflow, storage, vectors, auth, and wired scorers map', async () => {
+  it('registers the supervisor, workflow, storage, auth, and wired scorers map', async () => {
     const workflows = mastra.listWorkflows();
     expect(Object.keys(workflows)).toContain('trip-planning-workflow');
     expect(mastra.getWorkflow('trip-planning-workflow').id).toBe('trip-planning-workflow');
 
-    const agents = mastra.listAgents();
-    expect(Object.keys(agents)).toEqual(
-      expect.arrayContaining([
-        'tripConciergeSupervisor',
-        'intakePriorityAgent',
-        'destinationRecommendationAgent',
-        'quarantineExtractorAgent',
-        'itineraryNarratorAgent',
-      ]),
-    );
+    // Only the supervisor is a public endpoint; sub-agents are reachable via delegation only.
+    expect(Object.keys(mastra.listAgents())).toEqual(['tripConciergeSupervisor']);
+    expect(() => mastra.getAgentById('intake-priority-agent' as never)).toThrow();
+    expect(() => mastra.getAgentById('quarantine-extractor' as never)).toThrow();
     expect(Object.keys(mastra.listScorers() ?? {})).toEqual(
       expect.arrayContaining([
         'linkGroundingScorer',

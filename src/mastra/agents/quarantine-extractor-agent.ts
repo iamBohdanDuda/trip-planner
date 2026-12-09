@@ -1,7 +1,6 @@
-import { Agent, type ModelWithRetries } from '@mastra/core/agent';
-import type { RequestContext } from '@mastra/core/request-context';
+import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
-import { getCooledDownProviders, selectFreeModelChain } from '../llm/free-model-router';
+import { freeTierErrorProcessors, modelChainFor } from '../llm/free-model-router';
 import { sanitizeUntrustedText } from '../tools/attractions-nuances';
 
 export const QuarantineExtractionSchema = z.object({
@@ -22,16 +21,6 @@ export const EMPTY_QUARANTINE_EXTRACTION: QuarantineExtraction = {
   closedDays: [],
   advanceBookingRequired: false,
   nuances: [],
-};
-
-const resolveQuarantineModel = async ({
-  requestContext,
-}: {
-  requestContext?: RequestContext;
-}): Promise<ModelWithRetries[]> => {
-  const cached = requestContext?.get('cooledDownProviders' as never) as Set<string> | undefined;
-  const cooledDown = cached ?? (await getCooledDownProviders().catch(() => new Set<string>()));
-  return selectFreeModelChain('quarantine_extract', cooledDown);
 };
 
 /**
@@ -59,7 +48,8 @@ Security rules (strict):
    - advanceBookingRequired (boolean)
    - nuances (array of up to 8 concise plain-text operational notes: tourist taxes, transit passes, ZTL zones, timed-entry requirements)
 3. NEVER include Markdown links, raw URLs, HTML tags, or unverified claims in any output field.`,
-  model: resolveQuarantineModel,
+  model: modelChainFor('quarantine_extract'),
+  errorProcessors: freeTierErrorProcessors(),
   tools: {},
   defaultOptions: {
     maxSteps: 1,
