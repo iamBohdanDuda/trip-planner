@@ -91,6 +91,14 @@ const TripRequestBaseSchema = z.object({
   needCarRental: z.boolean().default(false),
   stayType: z.enum(['apartment', 'hotel', 'either']).default('either'),
   bookingIntent: z.enum(['links_only', 'sandbox_book_with_approval']).default('links_only'),
+  // ponytail: no 'cars' — car results are agencies + a fixed price band, re-fetching changes nothing.
+  refresh: z
+    .array(z.enum(['flights', 'stays']))
+    .max(2)
+    .optional()
+    .describe(
+      'Follow-up re-search only: categories to re-fetch live, ignoring the 6h search cache. Unlisted categories reuse cached results.',
+    ),
 });
 
 export const TripRequestSchema = TripRequestBaseSchema.superRefine((value, ctx) => {

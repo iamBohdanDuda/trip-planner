@@ -72,8 +72,9 @@ export const stayCacheKey = (p: {
   adults: number;
   children: number;
   stayType: string;
+  currency: string;
 }): string =>
-  `stay:${p.city}:${p.checkin}:${p.checkout}:${p.adults}:${p.children}:${p.stayType}`;
+  `stay:${p.city}:${p.checkin}:${p.checkout}:${p.adults}:${p.children}:${p.stayType}:${p.currency}`;
 
 const toStayOptions = (data: SerpApiHotelsResponse): StayOption[] =>
   (data.properties ?? [])
@@ -145,6 +146,7 @@ export const staySearchTool = createTool({
       children: z.number().int().min(0).max(8).default(0),
       stayType: z.enum(['apartment', 'hotel', 'either']).default('either'),
       currency: z.string().regex(/^[A-Z]{3}$/).default('EUR'),
+      bypassCache: z.boolean().optional(),
     })
     .refine((value) => value.checkout > value.checkin, {
       message: 'checkout must be after checkin',
@@ -153,7 +155,9 @@ export const staySearchTool = createTool({
   outputSchema: StaySearchOutputSchema,
   execute: async (input): Promise<StaySearchOutput> => {
     const cacheKey = stayCacheKey(input);
-    const cached = await getCachedJson<StayCachePayload>(cacheKey).catch(() => null);
+    const cached = input.bypassCache
+      ? null
+      : await getCachedJson<StayCachePayload>(cacheKey).catch(() => null);
     if (cached) return { ...cached, source: 'cache' };
 
     const verifiedLinks = buildVerifiedLinks(input);

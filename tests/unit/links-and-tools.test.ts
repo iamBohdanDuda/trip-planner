@@ -524,6 +524,13 @@ describe('Phase 3 flight search', () => {
     expect(result.source).toBe('cache');
     expect(result.offers?.[0]?.priceCents).toBe(20_000);
     expect(fetchMock).not.toHaveBeenCalled();
+
+    const refreshed = await run(flightSearchTool.execute!({ ...input, bypassCache: true }));
+    expect(refreshed.source).not.toBe('cache');
+
+    // Cached EUR fares must not answer a USD search.
+    const usd = await run(flightSearchTool.execute!({ ...input, currency: 'USD' }));
+    expect(usd.source).not.toBe('cache');
   });
 
   it('degrades to deterministic Google Flights links without an API key', async () => {

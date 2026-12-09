@@ -75,8 +75,9 @@ export const flightCacheKey = (p: {
   returnDate: string;
   adults: number;
   cabinClass: CabinClass;
+  currency: string;
 }): string =>
-  `flight:${p.originIata}:${p.destIata}:${p.departDate}:${p.returnDate}:${p.adults}:${p.cabinClass}`;
+  `flight:${p.originIata}:${p.destIata}:${p.departDate}:${p.returnDate}:${p.adults}:${p.cabinClass}:${p.currency}`;
 
 const toOffers = (data: SerpApiFlightsResponse, currency: string): FlightOffer[] => {
   const groups = [...(data.best_flights ?? []), ...(data.other_flights ?? [])];
@@ -133,11 +134,14 @@ export const flightSearchTool = createTool({
     adults: z.number().int().min(1).max(9).default(1),
     currency: z.string().regex(/^[A-Z]{3}$/).default('EUR'),
     cabinClass: CabinClassSchema.default('economy'),
+    bypassCache: z.boolean().optional(),
   }),
   outputSchema: FlightSearchOutputSchema,
   execute: async (input): Promise<FlightSearchOutput> => {
     const cacheKey = flightCacheKey(input);
-    const cached = await getCachedJson<FlightCachePayload>(cacheKey).catch(() => null);
+    const cached = input.bypassCache
+      ? null
+      : await getCachedJson<FlightCachePayload>(cacheKey).catch(() => null);
     if (cached) return { ...cached, source: 'cache' };
 
     const verifiedLinks = buildVerifiedLinks(input);

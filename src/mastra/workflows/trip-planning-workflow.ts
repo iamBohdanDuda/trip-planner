@@ -370,6 +370,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
             adults: request.adults,
             currency: request.currency,
             cabinClass: 'economy',
+            bypassCache: request.refresh?.includes('flights') ?? false,
           },
           {},
         );
@@ -442,6 +443,7 @@ export const createTripPlanningWorkflow = (deps: TripPlanningWorkflowDeps = {}) 
             children: request.children,
             stayType: request.stayType,
             currency: request.currency,
+            bypassCache: request.refresh?.includes('stays') ?? false,
           },
           {},
         );
